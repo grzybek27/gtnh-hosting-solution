@@ -841,6 +841,27 @@ class QaRound2Tests(unittest.TestCase):
         web.REQ.lang = "en"
         self.assertEqual([m for m in msgs if m.strip("; ") and web.tr_msg(m) == m], [])
 
+    def test_pack_channel(self):
+        self.assertIn("PACK_CHANNEL", web.CONF_KEYS)
+        self.assertTrue(web.CONF_CHECK["PACK_CHANNEL"]("beta"))
+        self.assertFalse(web.CONF_CHECK["PACK_CHANNEL"]("nightly"))
+        for v in ("2.9.0-RC-1", "2.9.0-beta-2", "2.9.3"):
+            self.assertTrue(web.VERSION_RE.match(v), v)
+
+    def test_prerelease_client_from_betas(self):
+        urls = []
+        def fake(url, dst, log):
+            urls.append(url)
+            raise OSError("404")
+        with mock.patch.object(web, "_download", fake), \
+                mock.patch.object(web, "prism_cache_file", lambda v, j: None), \
+                mock.patch.object(web, "_sha", lambda p, strict=True: web.PACKWIZ_SHA256), \
+                mock.patch.object(web.os.path, "isfile", lambda p: True):
+            with self.assertRaises(RuntimeError):
+                web.prism_fetch("2.9.0-RC-1", "17", lambda *_: None)
+        self.assertIn("/Multi_mc_downloads/betas/GT_New_Horizons_2.9.0-RC-1_Java_17-26.zip", urls[0] + urls[1])
+        self.assertTrue(any("/Multi_mc_downloads/GT_New_Horizons_2.9.0-RC-1_" in u for u in urls))
+
     def test_interrupted_job_survives_restart(self):
         with open(web.JOB_FILE, "w", encoding="utf-8") as f:
             json.dump({"name": "update", "label": "Aktualizacja", "running": True, "rc": None,

@@ -61,6 +61,7 @@ CONF_CHECK = {
     "JAVA_VERSION": lambda v: v == "auto" or (v.isdigit() and 8 <= int(v) <= 99),
     "HEAP": lambda v: v == "auto" or bool(re.fullmatch(r"[1-9][0-9]{0,5}[MmGg]", v)),
     "GC": lambda v: v in ("auto", "g1", "zgc", "shenandoah"),
+    "PACK_CHANNEL": lambda v: v in ("stable", "beta"),
     "COMPACT_HEADERS": lambda v: v in ("auto", "yes", "no"), "HUGEPAGES": lambda v: v in ("auto", "yes", "no"),
     "FML_AUTO_CONFIRM": lambda v: v in ("yes", "no"), "JVM_MODE": lambda v: v in ("pack", "tuned", "custom"),
     "STOP_TIMEOUT": _INT(10, 3600), "START_TIMEOUT": _INT(30, 7200), "BACKUP_KEEP": _INT(1, 1000),
@@ -71,7 +72,7 @@ CONF_CHECK = {
 }
 CONF_KEYS = ("JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT "
              "START_TIMEOUT BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE BACKUP_HOOK KEEP_RELEASES "
-             "RESTART_WARN WEB_PORT WEB_BIND JVM_MODE").split()
+             "RESTART_WARN WEB_PORT WEB_BIND JVM_MODE PACK_CHANNEL").split()
 DIMS = {0: "Overworld", -1: "Nether", 1: "End"}
 SESSION_TTL = 7 * 86400
 
@@ -83,7 +84,7 @@ def load_conf():
             "JVM_EXTRA": "", "SERVER_ARGS": "nogui", "FML_AUTO_CONFIRM": "no", "STOP_TIMEOUT": "240",
             "START_TIMEOUT": "1200", "BACKUP_KEEP": "14", "BACKUP_KEEP_UPDATE": "3", "BACKUP_ZSTD_LEVEL": "3",
             "BACKUP_EXCLUDE": "logs crash-reports backups", "BACKUP_HOOK": "", "KEEP_RELEASES": "2",
-            "RESTART_WARN": "300 60 30 10 5", "JVM_MODE": "pack", "JVM_CUSTOM_FILE": "",
+            "RESTART_WARN": "300 60 30 10 5", "JVM_MODE": "pack", "JVM_CUSTOM_FILE": "", "PACK_CHANNEL": "stable",
             "WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}
     try:
         with open(CONF_FILE, encoding="utf-8") as f:
@@ -692,7 +693,7 @@ def status():
             "last_backup": backups[0] if backups else None, "backups_count": len(backups),
             "eula": "eula=true" in read(os.path.join(CONF["SERVER_DIR"], "eula.txt")),
             "rcon": bool(Rcon.config()), "tps_error": METRICS.tps_error, "dims": dims,
-            "jvm": jvm_info(now.get("pid")), "conf": {k: CONF.get(k) for k in ("HEAP", "GC", "JAVA_VERSION")},
+            "jvm": jvm_info(now.get("pid")), "conf": {k: CONF.get(k) for k in ("HEAP", "GC", "JAVA_VERSION", "PACK_CHANNEL")},
             "job": JOB.summary(tail=0)}
 
 
@@ -1107,8 +1108,9 @@ def protected(p):
 # resourcepacks,shaderpacks} (nigdy na serwer; mody serwera z overlay/mods nigdy
 # do klienta). Mod z overlay/client/mods wypiera mod paczki o tym samym kluczu.
 # Pliki paczki idą prosto z zipa w cache, dodatki z migawki w state/prism/out.
-PRISM_URL = "https://downloads.gtnewhorizons.com/Multi_mc_downloads/GT_New_Horizons_{ver}_Java_{java}.zip"
-PRISM_JAVA = {"17": ("17-26", "17-25", "17-21"), "8": ("8",)}
+# Wersje testowe (2.9.0-beta-1, 2.9.0-RC-1: „-” w numerze) leżą w podkatalogu betas/.
+PRISM_URL = "https://downloads.gtnewhorizons.com/Multi_mc_downloads/{dir}GT_New_Horizons_{ver}_Java_{java}.zip"
+PRISM_JAVA = {"17": ("17-27", "17-26", "17-25", "17-24", "17-23", "17-22", "17-21"), "8": ("8",)}
 # Przypięta wersja + sha256: ten jar trafia do instancji graczy i jest przez nich uruchamiany.
 PACKWIZ_URL = "https://github.com/packwiz/packwiz-installer-bootstrap/releases/download/v0.0.3/packwiz-installer-bootstrap.jar"
 PACKWIZ_SHA256 = "a8fbb24dc604278e97f4688e82d3d91a318b98efc08d5dbfcbcbcab6443d116c"
@@ -1365,8 +1367,8 @@ def prism_fetch(ver, java, log):
         log(f"› Klient GTNH z cache: {os.path.basename(have)}")
         return have, jar
     last = None
-    for j in PRISM_JAVA[java]:
-        url = PRISM_URL.format(ver=ver, java=j)
+    for d, j in [(d, j) for d in (("betas/", "") if "-" in ver else ("",)) for j in PRISM_JAVA[java]]:
+        url = PRISM_URL.format(dir=d, ver=ver, java=j)
         dst = prism_path("cache", url.rsplit("/", 1)[1])
         log(f"› Pobieram {url}")
         try:

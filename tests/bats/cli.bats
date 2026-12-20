@@ -322,3 +322,8 @@ prof_setup() {
   [ "$status" -ne 0 ]
   [[ $output == *cancel* ]]
 }
+
+@test "config tracking ignores runtime files, including spark's own config" {
+  out=$(printf '%s\n' config/spark/config.json config/foo.cfg config/x/y.log 'config/new.cfg (nowy)' | config_filter_ignored)
+  [ "$out" = "$(printf '%s\n' config/foo.cfg 'config/new.cfg (nowy)')" ]
+}

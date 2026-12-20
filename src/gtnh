@@ -55,7 +55,7 @@ BACKUP_HOOK=""             # polecenie po backupie, dostaje ścieżkę jako $1
 KEEP_RELEASES=2
 RESTART_WARN="300 60 30 10 5"
 PERSIST_CONFIG="JourneyMapServer"
-CONFIG_IGNORE="*.cache *.lock *.log *.bak *.tmp *.old"   # runtime files, never tracked as "changes"
+CONFIG_IGNORE="*.cache *.lock *.log *.bak *.tmp *.old spark/config.json"   # runtime files (spark rewrites its config), never tracked as "changes"
 KEEP_ENTRIES="server.properties eula.txt whitelist.json ops.json banned-ips.json banned-players.json usercache.json serverutilities"
 JVM_MODE=pack              # pack = argumenty JVM z paczki GTNH | tuned = strojone przez gtnh | custom = ręczne
 JVM_CUSTOM_FILE=""         # pusty = $GTNH_HOME/overlay/jvm-custom.args

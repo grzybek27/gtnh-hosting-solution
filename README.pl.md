@@ -26,6 +26,18 @@ Po instalacji: `pct enter <CTID>`, a potem `gtnh`, które otwiera menu.
 
 Silnik pobiera `install/gtnh-install.sh` i `src/` z adresu w `COMMUNITY_SCRIPTS_URL`. `ct/gtnh.sh` ustawia go domyślnie na to repozytorium.
 
+## Zrzuty ekranu
+
+Panel w wersji angielskiej (język przełączasz w panelu bocznym).
+
+| Przegląd | Konsola |
+|---|---|
+| ![Przegląd](docs/img/overview.png) | ![Konsola](docs/img/console.png) |
+| **Mody i configi** | **Paczka klienta** |
+| ![Mody i configi](docs/img/mods.png) | ![Paczka klienta](docs/img/client-pack.png) |
+
+Więcej w [docs/img](docs/img): backupy, konfiguracja, pliki, system, użytkownicy i strona logowania.
+
 ## Jak to działa
 
 ```
@@ -36,8 +48,7 @@ Silnik pobiera `install/gtnh-install.sh` i `src/` z adresu w `COMMUNITY_SCRIPTS_
 │   ├── mods-disabled.txt  mody z paczki do wyłączenia (wzorce glob)
 │   ├── config/            pliki nadpisujące config/ (cały plik)
 │   ├── config-set.txt     pojedyncze klucze: plik|klucz|wartość
-│   ├── root/              pliki do katalogu głównego (np. server-icon.png)
-│   └── hooks/post-build.d/  własne skrypty po złożeniu instancji
+│   └── root/              pliki do katalogu głównego (np. server-icon.png)
 ├── server/              działający serwer: świat, gracze, configi
 ├── java/<N>/            Temurin JRE per wersja główna
 ├── backups/             backupy .tar.zst
@@ -48,7 +59,7 @@ Silnik pobiera `install/gtnh-install.sh` i `src/` z adresu w `COMMUNITY_SCRIPTS_
 
 1. Usuwa z `server/` wszystko, co poprzednio pochodziło z paczki (`config`, `mods`, `libraries`, `journeymap`, jary, skrypty startowe…).
 2. Kopiuje świeżą paczkę. Pliki graczy (`server.properties`, `ops.json`, `whitelist.json`, `serverutilities/`…) są tworzone tylko wtedy, gdy jeszcze ich nie ma.
-3. Nakłada overlay w kolejności: wyłączone mody → dodatkowe mody → `config/` → `root/` → `config-set.txt` → hooki.
+3. Nakłada overlay w kolejności: wyłączone mody → dodatkowe mody → `config/` → `root/` → `config-set.txt` → hooki (tylko roota, z `/etc/gtnh/hooks/post-build.d`).
 4. Zachowuje `config/JourneyMapServer` (wymóg z wiki GTNH).
 
 Świat i dane graczy nigdy nie są nadpisywane.

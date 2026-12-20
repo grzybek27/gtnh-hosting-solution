@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GTNH on Proxmox: a GregTech: New Horizons server manager</title>
+<meta name="description" content="One-command installer and web panel for running a GT New Horizons Minecraft server in a Proxmox LXC container.">
+<meta name="color-scheme" content="dark light">
+<style>
+:root{--bg:#0f1216;--card:#171b21;--line:#262c35;--ink:#e6e9ee;--dim:#9aa3af;--acc:#5fb3a1;--acc2:#e0a84f;--code:#0b0d10}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--card:#fff;--line:#e1e4e8;--ink:#1b1f24;--dim:#57606a;--acc:#1f7a68;--acc2:#a86a0a;--code:#f0f2f4}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--acc)}
+.wrap{max-width:1040px;margin:0 auto;padding:0 20px}
+header{padding:64px 0 32px;border-bottom:1px solid var(--line);background:radial-gradient(900px 400px at 15% 0%,rgba(95,179,161,.14),transparent)}
+.logo{display:flex;align-items:center;gap:12px;color:var(--dim);font-weight:600;letter-spacing:.02em}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.15;margin:16px 0 12px}
+.pitch{font-size:clamp(17px,2.4vw,20px);color:var(--dim);max-width:760px;margin:0}
+.links{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
+.btn{display:inline-block;padding:9px 16px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--ink);text-decoration:none;font-weight:500}
+.btn:hover{border-color:var(--acc)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#0b0d10}
+section{padding:40px 0}
+h2{font-size:24px;margin:0 0 16px}
+.install{background:var(--code);border:1px solid var(--line);border-radius:12px;padding:16px 18px;overflow-x:auto}
+.install code{font:14px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre}
+.note{color:var(--dim);font-size:14px;margin:10px 0 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;list-style:none;padding:0;margin:0}
+.grid li{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.grid b{display:block;margin-bottom:4px}
+.grid span{color:var(--dim);font-size:15px}
+figure{margin:0 0 28px}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:12px}
+figcaption{color:var(--dim);font-size:14px;margin-top:8px}
+footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--dim);font-size:14px}
+footer a{color:var(--dim)}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="logo">
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 28.1 9v14L16 30 3.9 23V9Z" fill="#5fb3a1"/><path d="M16 9.5 21.6 12.75v6.5L16 22.5l-5.6-3.25v-6.5Z" fill="#171b21"/><circle cx="16" cy="16" r="2.4" fill="#e0a84f"/></svg>
+      gtnh-hosting-solution
+    </div>
+    <h1>GTNH on Proxmox</h1>
+    <p class="pitch">Run a GregTech: New Horizons server in a Proxmox LXC container with one command, then manage it from a web panel: updates, mods, backups and a client pack for your players.</p>
+    <div class="links">
+      <a class="btn pri" href="https://github.com/grzybek27/gtnh-hosting-solution">GitHub repository</a>
+      <a class="btn" href="https://github.com/grzybek27/gtnh-hosting-solution#readme">README</a>
+      <a class="btn" href="https://github.com/grzybek27/gtnh-hosting-solution/tree/main/docs">Docs</a>
+      <a class="btn" href="https://github.com/grzybek27/gtnh-hosting-solution/releases">Releases</a>
+      <a class="btn" href="https://github.com/grzybek27/gtnh-hosting-solution/blob/main/README.pl.md">Polski</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="wrap">
+      <h2>Install</h2>
+      <p>On the Proxmox host, as root:</p>
+      <div class="install"><code>bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main/ct/gtnh.sh)"</code></div>
+      <p class="note">Built on the community-scripts engine: the usual Default / Advanced menu, storage and network selection, and unattended mode. Creates an unprivileged Debian 13 container (4 cores, 12 GB RAM, 40 GB disk by default).</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Features</h2>
+      <ul class="grid">
+        <li><b>One-command updates</b><span>Update plan before anything changes, automatic backup, stepping through skipped major versions, and <code>gtnh rollback</code>.</span></li>
+        <li><b>Changes that survive updates</b><span>Extra mods, disabled pack mods and config overrides live in an overlay that is reapplied on every rebuild.</span></li>
+        <li><b>Backups</b><span>Fast <code>.tar.zst</code> world backups with scheduling and retention, plus ServerUtilities backups from the panel.</span></li>
+        <li><b>Tuned Java</b><span>Eclipse Temurin (newest LTS the pack supports), automatic heap sizing, and the pack's own or tuned JVM arguments.</span></li>
+        <li><b>Web panel</b><span>Status, TPS and charts, live console, file editor, players and whitelist, settings, in English and Polish.</span></li>
+        <li><b>Client pack for players</b><span>A Prism Launcher instance that syncs mods with the server on every launch through packwiz.</span></li>
+        <li><b>Roles and audit log</b><span>Viewer, operator and admin accounts, login lockout, and every panel change logged.</span></li>
+        <li><b>Locked-down by design</b><span>The panel runs unprivileged; root actions go through a fixed command whitelist. Releases are signed with minisign.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Screenshots</h2>
+      <figure><img src="img/overview.png" alt="Panel overview: server status, TPS, players, CPU and memory charts" width="1440" height="900" loading="lazy"><figcaption>Overview: status, TPS and tick time, players, CPU and memory.</figcaption></figure>
+      <figure><img src="img/console.png" alt="Live server console with command input" width="1440" height="900" loading="lazy"><figcaption>Console: live log with a filter, commands over RCON.</figcaption></figure>
+      <figure><img src="img/mods.png" alt="Mods and configs page" width="1440" height="900" loading="lazy"><figcaption>Mods and configs that survive GTNH updates.</figcaption></figure>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    MIT licensed. Running the server requires accepting the <a href="https://aka.ms/MinecraftEULA">Minecraft EULA</a>. Not affiliated with the GT New Horizons team.
+  </div>
+</footer>
+</body>
+</html>

@@ -26,6 +26,16 @@ After installation: `pct enter <CTID>`, then `gtnh`, which opens the menu.
 
 The engine fetches `install/gtnh-install.sh` and `src/` from the URL in `COMMUNITY_SCRIPTS_URL`. `ct/gtnh.sh` points it at this repository by default.
 
+## Screenshots
+
+| Overview | Console |
+|---|---|
+| ![Overview](docs/img/overview.png) | ![Console](docs/img/console.png) |
+| **Mods & configs** | **Client pack** |
+| ![Mods & configs](docs/img/mods.png) | ![Client pack](docs/img/client-pack.png) |
+
+More in [docs/img](docs/img): backups, configuration, files, system, users and the login page.
+
 ## How it works
 
 ```
@@ -36,8 +46,7 @@ The engine fetches `install/gtnh-install.sh` and `src/` from the URL in `COMMUNI
 │   ├── mods-disabled.txt  pack mods to disable (glob patterns)
 │   ├── config/            files that override config/ (whole file)
 │   ├── config-set.txt     individual keys: file|key|value
-│   ├── root/              files for the server root (e.g. server-icon.png)
-│   └── hooks/post-build.d/  your own scripts run after the instance is built
+│   └── root/              files for the server root (e.g. server-icon.png)
 ├── server/              the running server: world, players, configs
 ├── java/<N>/            Temurin JRE per major version
 ├── backups/             .tar.zst backups
@@ -48,7 +57,7 @@ The engine fetches `install/gtnh-install.sh` and `src/` from the URL in `COMMUNI
 
 1. Removes everything in `server/` that previously came from the pack (`config`, `mods`, `libraries`, `journeymap`, jars, start scripts…).
 2. Copies in the fresh pack. Player files (`server.properties`, `ops.json`, `whitelist.json`, `serverutilities/`…) are only created if they don't exist yet.
-3. Applies the overlay in this order: disabled mods → extra mods → `config/` → `root/` → `config-set.txt` → hooks.
+3. Applies the overlay in this order: disabled mods → extra mods → `config/` → `root/` → `config-set.txt` → hooks (root-only, from `/etc/gtnh/hooks/post-build.d`).
 4. Keeps `config/JourneyMapServer` (required by the GTNH wiki).
 
 The world and player data are never overwritten.

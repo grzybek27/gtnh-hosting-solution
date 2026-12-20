@@ -35,6 +35,7 @@ RELEASE_BASE=""            # testing only: alternative release URL
 SIGN_PUBKEY="CHANGE_ME"
 DOWNLOADS_PAGE="https://www.gtnewhorizons.com/downloads/"
 PACK_BASE_URL="https://downloads.gtnewhorizons.com/ServerPacks"
+PACK_CHANNEL=stable        # stable | beta (also betas and release candidates of the next version)
 JAVA_VERSION=auto          # auto = najnowsza wersja LTS wspierana przez paczkę
 HEAP=auto                  # auto | np. 10G | 10240M
 GC=auto                    # auto | g1 | zgc | shenandoah | pack
@@ -499,28 +500,66 @@ cmd__stop() {
 
 # ---------------------------------------------------------------- releases ---
 # Sets T_VER T_URL T_FILE T_NAME T_JAVA_MAX
+# Pack versions: 2.9.0-beta-2 < 2.9.0-RC-1 < 2.9.0 (case-insensitive: beta < rc).
+pack_ver_lt() { ver_lt "${1,,}" "${2,,}"; }
+# Prints the pack path (relative to PACK_BASE_URL) of version $1, or fails.
+# Pre-releases (a '-' in the version) live under betas/.
+pack_probe() {
+  local v=$1 only_betas=${2:-} s d
+  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z]+-[0-9]+)?$ ]] || return 1
+  local -a dirs=("")
+  [[ $v == *-* ]] && dirs=("betas/" "")
+  [[ -n $only_betas ]] && dirs=("betas/")
+  for d in "${dirs[@]}"; do
+    for s in 17-27 17-26 17-25 17-24 17-23 17-22 17-21 17_20 17-20; do
+      if curl -fsL -r 0-0 -o /dev/null "$PACK_BASE_URL/${d}GT_New_Horizons_${v}_Server_Java_${s}.zip" 2>/dev/null; then
+        echo "${d}GT_New_Horizons_${v}_Server_Java_${s}.zip"; return 0
+      fi
+    done
+  done
+  return 1
+}
+# Newest release candidate, else newest beta, of version $1 (e.g. 2.10.0).
+# The download server has no listing, so this probes -RC-1, -RC-2, … in turn.
+newest_prerelease() {
+  local base=$1 kind k p last
+  for kind in RC beta; do
+    last=""
+    for (( k = 1; k <= 15; k++ )); do
+      if p=$(pack_probe "$base-$kind-$k" betas); then last=$p; else break; fi
+    done
+    [[ -n $last ]] && { echo "$last"; return 0; }
+  done
+  return 1
+}
 resolve_target() {
   local arg=${1:-}
   T_VER="" T_URL="" T_FILE="" T_NAME="" T_JAVA_MAX=""
-  if [[ -z $arg || $arg == latest ]]; then
+  [[ -z $arg ]] && arg=latest
+  [[ $arg == latest && $PACK_CHANNEL == beta ]] && arg=beta
+  if [[ $arg == latest || $arg == beta ]]; then
     T_NAME=$(curl -fsSL --retry 3 "$DOWNLOADS_PAGE" 2>/dev/null \
       | grep -oE 'GT_New_Horizons_[0-9][^_"/<> ]*_Server_Java_17[-_][0-9]+\.zip' \
       | sort -uV | tail -n1 || true)
     [[ -n $T_NAME ]] || die "$(_t 'Could not determine the latest version — specify it, e.g.: gtnh update 2.9.3')"
     T_URL="$PACK_BASE_URL/$T_NAME"
+    if [[ $arg == beta ]]; then
+      # Betas and RCs come before the next minor release (2.9.x → 2.10.0-RC-1).
+      local sv nx pre
+      sv=$(sed -nE 's/^GT_New_Horizons_([0-9]+)\.([0-9]+)\..*/\1 \2/p' <<<"$T_NAME")
+      if [[ -n $sv ]]; then
+        nx="${sv% *}.$(( ${sv#* } + 1 )).0"
+        if pre=$(newest_prerelease "$nx"); then T_NAME=${pre##*/}; T_URL="$PACK_BASE_URL/$pre"; fi
+      fi
+    fi
   elif [[ -f $arg ]]; then
     T_FILE=$(readlink -f "$arg"); T_NAME=${T_FILE##*/}
   elif [[ $arg =~ ^https?:// ]]; then
     T_URL=$arg; T_NAME=${arg##*/}; T_NAME=${T_NAME%%\?*}
   else
-    local s
-    for s in 17-27 17-26 17-25 17-24 17-23 17-22 17-21 17_20 17-20; do
-      if curl -fsL -r 0-0 -o /dev/null "$PACK_BASE_URL/GT_New_Horizons_${arg}_Server_Java_${s}.zip" 2>/dev/null; then
-        T_NAME="GT_New_Horizons_${arg}_Server_Java_${s}.zip"; break
-      fi
-    done
-    [[ -n $T_NAME ]] || die "$(_t 'GTNH server pack %s not found (Java 17+).' "$arg")"
-    T_URL="$PACK_BASE_URL/$T_NAME"
+    local p
+    p=$(pack_probe "$arg") || die "$(_t 'GTNH server pack %s not found (Java 17+).' "$arg")"
+    T_NAME=${p##*/}; T_URL="$PACK_BASE_URL/$p"
   fi
   [[ $T_NAME == *_Server_Java_8* || $T_NAME =~ _Server\.zip$ ]] && die "$(_t 'Java 8 packs are not supported — use the Java 17+ variant.')"
   T_VER=$(sed -nE 's/^GT_New_Horizons_([^_]+)_Server_.*/\1/p' <<<"$T_NAME")
@@ -1085,10 +1124,11 @@ cmd_update() {
   resolve_target "$target"
   local final=$T_VER
   if [[ $final == "$cur" && $force == 0 ]]; then ok "$(_t 'GTNH %s is already installed.' "$cur")"; return 0; fi
+  [[ $final == *-* ]] && warn "$(_t 'GTNH %s is a test release (beta/RC): expect bugs. An update backup is made first; gtnh rollback returns to the previous version with its world.' "$final")"
 
   local -a steps=()
   if [[ -n $cur ]]; then
-    if [[ $(printf '%s\n%s\n' "$cur" "$final" | sort -V | head -n1) == "$final" ]]; then
+    if pack_ver_lt "$final" "$cur"; then
       # A world saved by a newer pack generally cannot be loaded by an older one
       # (block/item ID maps) — only allow it on explicit request, never via -y.
       (( force )) || [[ ! -d $(world_dir) ]] || die "$(_t 'Downgrading %s → %s would corrupt the world (ID maps). Use: gtnh rollback  (or --force if you know what you are doing).' "$cur" "$final")"
@@ -1419,7 +1459,7 @@ conf_set() {
 }
 cmd_set() {
   (( $# >= 2 )) || die "$(_t 'Usage: gtnh set <KEY> <value>   (e.g. gtnh set HEAP 10G)')"
-  local known="JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT START_TIMEOUT BACKUP_DIR BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE BACKUP_HOOK KEEP_RELEASES RESTART_WARN PERSIST_CONFIG KEEP_ENTRIES REPO_RAW WEB_PORT WEB_BIND WEB_TRUST_PROXY WEB_PROXY_FROM GTNH_LANG JVM_MODE"
+  local known="JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT START_TIMEOUT BACKUP_DIR BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE BACKUP_HOOK KEEP_RELEASES RESTART_WARN PERSIST_CONFIG KEEP_ENTRIES REPO_RAW WEB_PORT WEB_BIND WEB_TRUST_PROXY WEB_PROXY_FROM GTNH_LANG JVM_MODE PACK_CHANNEL"
   # shellcheck disable=SC2086
   in_list "$1" $known || die "$(_t 'Unknown key. Available: %s' "$known")"
   conf_validate "$1" "$2"
@@ -1458,6 +1498,7 @@ conf_validate() {
     COMPACT_HEADERS|HUGEPAGES) in_list "$v" auto yes no || bad="auto | yes | no" ;;
     FML_AUTO_CONFIRM|WEB_TRUST_PROXY) in_list "$v" yes no || bad="yes | no" ;;
     JVM_MODE) in_list "$v" pack tuned custom || bad="pack | tuned | custom" ;;
+    PACK_CHANNEL) in_list "$v" stable beta || bad="stable | beta" ;;
     GTNH_LANG) in_list "$v" auto en pl || bad="auto | en | pl" ;;
     STOP_TIMEOUT|START_TIMEOUT) [[ $v =~ ^[0-9]{1,5}$ ]] && (( v >= 10 )) || bad=$(_t 'seconds, 10 or more') ;;
     BACKUP_KEEP|BACKUP_KEEP_UPDATE) [[ $v =~ ^[0-9]{1,4}$ ]] && (( v >= 1 )) || bad=$(_t 'a number, 1 or more') ;;
@@ -1906,6 +1947,8 @@ COMPACT_HEADERS=auto
 HUGEPAGES=auto
 JVM_EXTRA=""
 FML_AUTO_CONFIRM=no
+# Kanał paczek GTNH: stable | beta (bety i RC następnej wersji)
+PACK_CHANNEL=stable
 
 # --- Backupy ---
 BACKUP_KEEP=14
@@ -2108,7 +2151,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   logs [-f | -n N | --file]
 
   check                        sprawdź aktualizacje (GTNH, Java, gtnh)
-  update [wersja|URL|plik.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
+  update [wersja|beta|URL|plik.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
   rollback                     wróć do poprzedniej wersji (+ świat sprzed aktualizacji)
   rebuild                      złóż serwer ponownie (zastosuj overlay)
 
@@ -2138,7 +2181,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   logs [-f | -n N | --file]
 
   check                        check for updates (GTNH, Java, gtnh)
-  update [version|URL|file.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
+  update [version|beta|URL|file.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
   rollback                     return to the previous version (+ the pre-update world)
   rebuild                      rebuild the server (apply overlay)
 
@@ -2558,6 +2601,7 @@ PL_MSG+=(
   ['Download failed: %s']='Pobieranie nie powiodło się: %s'
   ['an IP address, e.g. 0.0.0.0 or 127.0.0.1']='adres IP, np. 0.0.0.0 lub 127.0.0.1'
   ['No such key: %s']='Nie ma takiego klucza: %s'
+  ['GTNH %s is a test release (beta/RC): expect bugs. An update backup is made first; gtnh rollback returns to the previous version with its world.']='GTNH %s to wydanie testowe (beta/RC): mogą być błędy. Najpierw powstaje kopia; gtnh rollback przywraca poprzednią wersję razem ze światem.'
 )
 
 # Sourcing (unit tests) only defines the functions.

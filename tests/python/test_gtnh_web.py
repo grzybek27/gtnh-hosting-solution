@@ -30,6 +30,7 @@ os.environ.update(
     GTNH_WEB_PASSWD=os.path.join(TMP, "web.passwd"),
     GTNH_WEB_CREDS=os.path.join(TMP, "gtnh-web.creds"),
     GTNH_WEB_SESSIONS=os.path.join(TMP, "web", "sessions.json"),
+    GTNH_WEB_JOB=os.path.join(TMP, "web", "job.json"),
     GTNH_BIN="/opt/gtnh/bin/gtnh",
     GTNH_PRIV="/opt/gtnh/bin/gtnh-priv",
     GTNH_WEB_HTML=os.path.join(REPO, "src", "gtnh-web.html"),
@@ -741,12 +742,28 @@ class PrismTests(unittest.TestCase):
         self.assertEqual(self.get("/client/mods/zoom-2.0.jar"), (200, b"ZOOM"))
         self.assertEqual(self.get("/client/settings.json")[0], 404)  # tylko pliki z indeksu
         self.assertEqual(self.get("/client/../state/version")[0], 404)
-        import zipfile
-        with zipfile.ZipFile(web.prism_path("out", "Test_Pack.zip")) as z:
+        import io, zipfile
+        with zipfile.ZipFile(io.BytesIO(self.get(info["url"])[1])) as z:
             cfg = z.read("Test Pack/instance.cfg").decode()
         self.assertIn("http://mc.example:8080/client/pack.toml", cfg)
         self.assertNotIn(self.tok, cfg)
         self.assertEqual(self.get(f"/prism/{self.tok}/pack.toml")[0], 200)  # link z tokenem dalej działa
+        st, body = self.get(f"/prism/{self.tok}/Test_Pack.zip")
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            self.assertIn(f"/prism/{self.tok}/pack.toml", z.read("Test Pack/instance.cfg").decode())
+
+    def test_public_zip_never_has_token(self):
+        # build z wyłączonym publicznym, potem włączenie bez przebudowy (QA 11)
+        s = web.prism_settings()
+        s["public"] = True
+        web.prism_save(s)
+        self.assertFalse(web.prism_status(True)["stale"])
+        import io, zipfile
+        info = json.loads(self.get("/client/info")[1])
+        with zipfile.ZipFile(io.BytesIO(self.get(info["url"])[1])) as z:
+            cfg = z.read("Test Pack/instance.cfg").decode()
+        self.assertNotIn(self.tok, cfg)
+        self.assertIn("/client/pack.toml", cfg)
 
     def test_request_rate_limit(self):
         with mock.patch.object(web, "PRISM_RATE_MAX", 3):
@@ -802,6 +819,42 @@ class UnreadableConfigTests(unittest.TestCase):
 
 
 # ------------------------------------------------------------- poprawki QA ---
+class QaRound2Tests(unittest.TestCase):
+    def tearDown(self):
+        web.REQ.lang = None
+
+    def test_messages_follow_ui_language(self):
+        web.REQ.lang = "en"
+        self.assertEqual(web.tr_msg("nie ma takiego pliku"), "no such file")
+        self.assertEqual(web.tr_msg("za dużo prób — spróbuj za 31 s"), "too many attempts — try again in 31 s")
+        self.assertEqual(web.tr_msg("HEAP: nieprawidłowa wartość „banana”; GC: nieznany klucz"),
+                         'HEAP: invalid value "banana"; GC: unknown key')
+        self.assertEqual(web.tr_msg("coś z gtnh"), "coś z gtnh")
+        web.REQ.lang = "pl"
+        self.assertEqual(web.tr_msg("nie ma takiego pliku"), "nie ma takiego pliku")
+
+    def test_every_api_error_has_translation(self):
+        import re
+        with open(os.path.join(REPO, "src", "gtnh-web"), encoding="utf-8") as f:
+            src = f.read()
+        msgs = set(re.findall(r'ApiError\(\d+, "([^"]+)"', src)) | set(re.findall(r'"error": "([^"]+)"', src))
+        web.REQ.lang = "en"
+        self.assertEqual([m for m in msgs if m.strip("; ") and web.tr_msg(m) == m], [])
+
+    def test_interrupted_job_survives_restart(self):
+        with open(web.JOB_FILE, "w", encoding="utf-8") as f:
+            json.dump({"name": "update", "label": "Aktualizacja", "running": True, "rc": None,
+                       "started": 1, "output": ["› pobieram"]}, f)
+        j = web.Job()
+        j.load()
+        s = j.summary()
+        self.assertEqual((s["name"], s["running"], s["rc"]), ("update", False, web.Job.INTERRUPTED))
+        self.assertIn("› pobieram", s["output"])
+        with open(web.JOB_FILE, encoding="utf-8") as f:
+            self.assertFalse(json.load(f)["running"])
+        os.remove(web.JOB_FILE)
+
+
 class FakeRconServer(threading.Thread):
     """Minimalny serwer RCON jak w MC 1.7.10: typ 3 = login, 2 = komenda, inne = „Unknown request”.
     Przed odpowiedzią na komendę wysyła stary pakiet (z innym numerem), jak po przerwanej komendzie."""

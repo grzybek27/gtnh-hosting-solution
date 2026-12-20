@@ -121,3 +121,56 @@ mkpack() {  # <version> <jar…>
   [[ $output != *BUILT* && $output != *STOPPED* && $output != *BACKUP* ]]
   [ "$(state_get version)" = 2.8.4 ]
 }
+
+@test "pack versions: beta < RC < release" {
+  pack_ver_lt 2.9.0-beta-2 2.9.0-RC-1
+  pack_ver_lt 2.9.0-beta-2 2.9.0-beta-10
+  pack_ver_lt 2.9.0-RC-1 2.9.0
+  pack_ver_lt 2.8.4 2.9.0-beta-1
+  ! pack_ver_lt 2.9.0 2.9.0-RC-1
+  ! pack_ver_lt 2.9.0-RC-1 2.9.0-beta-3
+}
+
+# Fake download server: the listed paths exist, everything else is a 404.
+fake_server() {
+  EXIST=("$@")
+  curl() {
+    local a u=""; for a in "$@"; do [[ $a == http* ]] && u=$a; done
+    if [[ $u == "$DOWNLOADS_PAGE" ]]; then
+      echo '<a href="https://x/GT_New_Horizons_2.8.4_Server_Java_17-21.zip">'; return 0
+    fi
+    local e; for e in "${EXIST[@]}"; do [[ $u == "$PACK_BASE_URL/$e" ]] && return 0; done
+    return 22
+  }
+}
+
+@test "beta channel: newest RC of the next minor version, else the newest beta" {
+  fake_server betas/GT_New_Horizons_2.9.0-beta-1_Server_Java_17-25.zip \
+              betas/GT_New_Horizons_2.9.0-beta-2_Server_Java_17-25.zip \
+              betas/GT_New_Horizons_2.9.0-RC-1_Server_Java_17-26.zip
+  resolve_target beta
+  [ "$T_VER" = 2.9.0-RC-1 ]
+  [ "$T_URL" = "$PACK_BASE_URL/betas/GT_New_Horizons_2.9.0-RC-1_Server_Java_17-26.zip" ]
+  [ "$T_JAVA_MAX" = 26 ]
+  fake_server betas/GT_New_Horizons_2.9.0-beta-1_Server_Java_17-25.zip \
+              betas/GT_New_Horizons_2.9.0-beta-2_Server_Java_17-25.zip
+  PACK_CHANNEL=beta resolve_target latest
+  [ "$T_VER" = 2.9.0-beta-2 ]
+}
+
+@test "beta channel without pre-releases stays on the stable release; stable ignores betas" {
+  fake_server betas/GT_New_Horizons_2.9.0-beta-1_Server_Java_17-25.zip
+  resolve_target latest
+  [ "$T_VER" = 2.8.4 ]
+  fake_server
+  PACK_CHANNEL=beta resolve_target latest
+  [ "$T_VER" = 2.8.4 ]
+}
+
+@test "an explicit pre-release version is found under betas/" {
+  fake_server betas/GT_New_Horizons_2.9.0-beta-2_Server_Java_17-25.zip
+  resolve_target 2.9.0-beta-2
+  [ "$T_URL" = "$PACK_BASE_URL/betas/GT_New_Horizons_2.9.0-beta-2_Server_Java_17-25.zip" ]
+  run resolve_target '2.9.0/../x'
+  [ "$status" -ne 0 ]
+}

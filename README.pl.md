@@ -197,6 +197,8 @@ gtnh self-update    # aktualizacja samego narzędzia
 
 **Przeskok wersji głównych** (np. 2.7 → 2.9): GTNH nie wspiera pomijania wersji, bo każda migruje świat. `gtnh update` sam znajduje ostatnie wydanie każdej pominiętej wersji (tu 2.8.4) i przechodzi przez nie kolejno. Na każdej wersji pośredniej serwer uruchamia się raz, a potem zatrzymuje. Backup powstaje raz, przed pierwszym krokiem, więc `gtnh rollback` przywraca stan sprzed całej aktualizacji, także po nieudanym kroku. `--no-steps` wyłącza to zachowanie.
 
+**Kanał beta:** przed wydaniem GTNH publikuje bety i kandydatów na wydanie następnej wersji (np. `2.9.0-beta-2`, `2.9.0-RC-1`). `gtnh update beta` instaluje najnowsze z nich: najnowszy RC, a jeśli go nie ma, najnowszą betę. Gdy nie ma żadnego, instaluje najnowszą wersję stabilną. `gtnh set PACK_CHANNEL beta` sprawia, że `gtnh update` i `gtnh check` stale śledzą bety; `stable` (domyślnie) nigdy ich nie proponuje. Można też podać konkretną: `gtnh update 2.9.0-RC-1`. Wydania testowe mogą mieć błędy. Najpierw powstaje zwykły backup aktualizacji, a `gtnh rollback` przywraca poprzednią wersję razem ze światem.
+
 **Downgrade jest zablokowany**, gdy istnieje świat: świat zapisany przez nowszą paczkę zwykle nie wczyta się w starszej (mapy ID bloków i przedmiotów), a FML potrafi uznać go za „utterly corrupted”. Użyj `gtnh rollback`, który przywraca świat sprzed aktualizacji. Blokadę omija `--force`, ale panel WWW nigdy go nie przekaże.
 
 ### Próba aktualizacji na klonie
@@ -281,6 +283,7 @@ Plik `/etc/gtnh/gtnh.conf`. Zmieniasz go przez `gtnh set KLUCZ wartość` albo p
 | `HEAP` | `auto` | np. `10G` |
 | `GC` | `auto` | `g1` / `zgc` / `shenandoah` / `pack` |
 | `JVM_MODE` | `pack` | `pack` / `tuned` / `custom` (zob. Wydajność) |
+| `PACK_CHANNEL` | `stable` | `stable` / `beta` (bety i RC następnej wersji GTNH) |
 | `JVM_EXTRA` | — | dodatkowe flagi JVM |
 | `FML_AUTO_CONFIRM` | `no` | zawsze auto-zatwierdzaj brakujące ID bloków |
 | `BACKUP_KEEP` | `14` | ile backupów automatycznych trzymać |

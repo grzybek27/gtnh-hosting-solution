@@ -41,6 +41,7 @@ PASSWD_FILE = os.environ.get("GTNH_WEB_PASSWD", "/etc/gtnh/web.passwd")  # stare
 USERS_FILE = os.environ.get("GTNH_WEB_USERS", "/etc/gtnh/web/users.json")
 # Sesje przeżywają restart panelu i kontenera. Na dysku tylko sha256 tokenów (0600).
 SESSIONS_FILE = os.environ.get("GTNH_WEB_SESSIONS", os.path.join(os.path.dirname(USERS_FILE), "sessions.json"))
+JOB_FILE = os.environ.get("GTNH_WEB_JOB", os.path.join(os.path.dirname(SESSIONS_FILE), "job.json"))
 CREDS_FILE = os.environ.get("GTNH_WEB_CREDS", "/root/gtnh-web.creds")
 GTNH = os.environ.get("GTNH_BIN", "/opt/gtnh/bin/gtnh")
 GTNH_PRIV = os.environ.get("GTNH_PRIV", "/opt/gtnh/bin/gtnh-priv")
@@ -125,6 +126,104 @@ REQ = threading.local()  # język UI bieżącego żądania (nagłówek X-GTNH-La
 
 def ui_lang():
     return getattr(REQ, "lang", None)
+
+
+# Komunikaty panelu po angielsku (nagłówek X-GTNH-Lang: en). Teksty z gtnh przychodzą już w języku panelu.
+MSG_EN = {
+    'Nie udało się zatrzymać serwera.': 'Could not stop the server.',
+    'Serwer musi działać, żeby ServerUtilities zrobił backup.': 'The server must be running for ServerUtilities to make a backup.',
+    'W archiwum nie ma level.dat — to nie wygląda na backup świata.': 'The archive has no level.dat — this does not look like a world backup.',
+    'bez -jar: jar startowy dodaje gtnh': 'no -jar: gtnh adds the start jar',
+    'brak Content-Length': 'missing Content-Length',
+    'brak nagłówka X-GTNH': 'missing X-GTNH header',
+    'brak uprawnień': 'permission denied',
+    'brak zainstalowanej wersji GTNH': 'no GTNH version installed',
+    'błąd wewnętrzny panelu (szczegóły: journalctl -u gtnh-web)': 'internal panel error (details: journalctl -u gtnh-web)',
+    'cel już istnieje': 'target already exists',
+    'folder backupów jest poza katalogiem serwera': 'the backup folder is outside the server directory',
+    'hasło: min. 10 znaków': 'password: at least 10 characters',
+    'instancja nie jest zbudowana': 'the pack is not built',
+    'manualne mogą być tylko pliki z server/config': 'only files from server/config can be manual',
+    'mods: plik .jar, resourcepacks/shaderpacks: plik .zip': 'mods: a .jar file, resourcepacks/shaderpacks: a .zip file',
+    'nie ma takiego API': 'no such API',
+    'nie ma takiego backupu': 'no such backup',
+    'nie ma takiego pliku na serwerze': 'no such file on the server',
+    'nie ma takiego pliku': 'no such file',
+    'nie ma takiego użytkownika': 'no such user',
+    'nie ma takiej strony': 'no such page',
+    'nie możesz usunąć własnego konta': 'you cannot delete your own account',
+    'nie możesz wyłączyć własnego konta': 'you cannot disable your own account',
+    'nieprawidłowa komenda': 'invalid command',
+    'nieprawidłowa nazwa backupu': 'invalid backup name',
+    'nieprawidłowa nazwa': 'invalid name',
+    'nieprawidłowa operacja': 'invalid operation',
+    'nieprawidłowa pamięć': 'invalid memory',
+    'nieprawidłowa wersja Javy': 'invalid Java version',
+    'nieprawidłowa wersja': 'invalid version',
+    'nieprawidłowa ścieżka configu': 'invalid config path',
+    'nieprawidłowa ścieżka': 'invalid path',
+    'nieprawidłowy adres panelu (http(s)://host[:port])': 'invalid panel address (http(s)://host[:port])',
+    'nieprawidłowy adres serwera': 'invalid server address',
+    'nieprawidłowy cel': 'invalid target',
+    'nieprawidłowy harmonogram': 'invalid schedule',
+    'nieprawidłowy login (a–z, 0–9, _ . -, 2–32 znaki)': 'invalid login (a–z, 0–9, _ . -, 2–32 characters)',
+    'nieprawidłowy nick': 'invalid nickname',
+    'nieprawidłowy zakres': 'invalid range',
+    'nieznana akcja': 'unknown action',
+    'nieznana operacja': 'unknown operation',
+    'nieznana rola': 'unknown role',
+    'packwiz-installer-bootstrap ma inną sumę sha256 niż oczekiwana — przerwano': 'packwiz-installer-bootstrap has an unexpected sha256 — aborted',
+    'plik już istnieje': 'file already exists',
+    'plik za duży': 'file too large',
+    'pobrać można tylko plik': 'only files can be downloaded',
+    'podaj argumenty JVM, jeden na linię': 'enter JVM arguments, one per line',
+    'przerwane wysyłanie': 'upload interrupted',
+    'serwer zajęty — spróbuj za chwilę': 'server busy — try again in a moment',
+    'serwer nie działa': 'the server is not running',
+    'stare hasło się nie zgadza': 'the old password does not match',
+    'taki użytkownik już istnieje': 'this user already exists',
+    'tego katalogu nie można przenieść': 'this directory cannot be moved',
+    'tego katalogu nie można usunąć': 'this directory cannot be deleted',
+    'to jest katalog': 'this is a directory',
+    'to musi być plik .jar': 'this must be a .jar file',
+    'to nie jest config manualny': 'this is not a manual config',
+    'to ostatni administrator': 'this is the last administrator',
+    'trwa inna operacja': 'another operation is running',
+    'za duże żądanie': 'request too large',
+    'za dużo zapytań': 'too many requests',
+    'zaloguj się': 'log in',
+    'zły Content-Length': 'bad Content-Length',
+    'zły JSON': 'bad JSON',
+    'zły format': 'bad format',
+    'zły login lub hasło': 'wrong login or password',
+    'brak kont — utwórz je: gtnh web user add <login>': 'no accounts — create one: gtnh web user add <login>',
+}
+MSG_EN_RE = [
+    (re.compile(r"^za dużo prób — spróbuj za (\d+) s$"), r"too many attempts — try again in \1 s"),
+    (re.compile(r"^trwa już operacja: (.*)$", re.S), r"an operation is already running: \1"),
+    (re.compile(r"^nieprawidłowa wartość: (.*)$", re.S), r"invalid value: \1"),
+    (re.compile(r"^nieprawidłowy klucz lub wartość: (.*)$", re.S), r"invalid key or value: \1"),
+    (re.compile(r"^nie udało się pobrać klienta GTNH (\S+): (.*)$", re.S), r"could not download the GTNH client \1: \2"),
+    (re.compile(r"^([A-Z_]+): nieznany klucz$"), r"\1: unknown key"),
+    (re.compile(r"^([A-Z_]+): nieprawidłowa wartość „(.*)”$", re.S), r'\1: invalid value "\2"'),
+]
+
+
+def tr_msg(msg):
+    """Polski komunikat panelu → angielski, gdy UI jest po angielsku. Nieznane zostają bez zmian."""
+    if ui_lang() != "en" or not isinstance(msg, str):
+        return msg
+    out = []
+    for part in msg.split("; "):
+        if part in MSG_EN:
+            part = MSG_EN[part]
+        else:
+            for rx, rpl in MSG_EN_RE:
+                if rx.match(part):
+                    part = rx.sub(rpl, part)
+                    break
+        out.append(part)
+    return "; ".join(out)
 
 
 def gtnh_argv(*args):
@@ -545,7 +644,9 @@ class Metrics:
             if pid or self.hist:
                 self.hist.append(point)
             last_tps = next((h for h in reversed(self.hist) if h["tps"] is not None), None)
-            self.now = {"state": state, "ready": players is not None, "pid": pid or None, "uptime": uptime,
+            self.now = {"state": state, "sub": sh.get("SubState", ""),
+                        "crashed": sh.get("SubState") == "auto-restart",   # padł, systemd zaraz go podniesie
+                        "ready": players is not None, "pid": pid or None, "uptime": uptime,
                         "autostart": sh.get("UnitFileState") == "enabled", "rss_mb": rss, "cpu": cpu,
                         "players": players, "port": port,
                         "tps": last_tps["tps"] if last_tps and players else None,
@@ -1155,7 +1256,7 @@ def prism_inputs(s):
 
 
 def prism_fingerprint(s, ver):
-    h = hashlib.sha256(json.dumps([ver, s], sort_keys=True).encode())
+    h = hashlib.sha256(json.dumps([ver, {k: v for k, v in s.items() if k != "public"}], sort_keys=True).encode())
     for a, p in sorted(prism_inputs(s).items()):
         try:
             st = os.stat(p)
@@ -1372,19 +1473,24 @@ def prism_build(log, host=""):
                           'hash-format = "sha256"', f'hash = "{ih}"', "", "[versions]", 'minecraft = "1.7.10"',
                           'forge = "10.13.4.1614"', ""])
 
-        tmp = os.path.join(out, ".boot.zip")
-        bh = hashlib.sha256()
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as o:
-            for rel, member in sorted(boot.items()):
-                data = z.read(member)
-                if rel == "instance.cfg":
-                    data = instance_cfg(data.decode("utf-8", "replace"), e, ver).encode()
-                o.writestr(f"{top_name}/{rel}", data)
-                bh.update(rel.encode() + b"\0" + data)
-            with open(jar, "rb") as f:
-                data = f.read()
-            o.writestr(f"{top_name}/.minecraft/{PACKWIZ_JAR}", data)
-            bh.update(data)
+        # Dwa zipy startowe: z linkiem z tokenem (/prism/<token>/) i publiczny (/client/).
+        # Publiczny nigdy nie zawiera tokenu, a przełączenie „publiczne” nie wymaga przebudowy.
+        with open(jar, "rb") as f:
+            jar_data = f.read()
+        tmp, tmp_pub, bh = os.path.join(out, ".boot.zip"), os.path.join(out, ".boot-public.zip"), hashlib.sha256()
+        for dst, pub in ((tmp, False), (tmp_pub, True)):
+            ev = {**e, "public": pub}
+            with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as o:
+                for rel, member in sorted(boot.items()):
+                    data = z.read(member)
+                    if rel == "instance.cfg":
+                        data = instance_cfg(data.decode("utf-8", "replace"), ev, ver).encode()
+                    o.writestr(f"{top_name}/{rel}", data)
+                    if not pub:
+                        bh.update(rel.encode() + b"\0" + data)
+                o.writestr(f"{top_name}/.minecraft/{PACKWIZ_JAR}", jar_data)
+        bh.update(jar_data)
+        pub_name = "public-" + boot_name
 
     with PRISM_LOCK:
         old = prism_meta()
@@ -1396,14 +1502,17 @@ def prism_build(log, host=""):
         os.replace(snap, os.path.join(out, "files"))
         shutil.rmtree(os.path.join(out, "files.old"), ignore_errors=True)
         os.replace(tmp, os.path.join(out, boot_name))
-        if old and old["file"] != boot_name:
-            try:
-                os.remove(os.path.join(out, old["file"]))
-            except OSError:
-                pass
+        os.replace(tmp_pub, os.path.join(out, pub_name))
+        for f in ((old or {}).get("file"), (old or {}).get("public_file")):
+            if f and f not in (boot_name, pub_name):
+                try:
+                    os.remove(os.path.join(out, f))
+                except OSError:
+                    pass
         boot_fp = bh.hexdigest()[:16]
         changed = int(time.time()) if not old or old.get("boot_fp") != boot_fp else old.get("boot_changed", 0)
-        meta = {"file": boot_name, "size": os.path.getsize(os.path.join(out, boot_name)), "version": ver,
+        meta = {"file": boot_name, "public_file": pub_name,
+                "size": os.path.getsize(os.path.join(out, boot_name)), "version": ver,
                 "java": e["java"], "built": int(time.time()), "fingerprint": fp, "boot_fp": boot_fp,
                 "boot_changed": changed, "name": e["name"], "addr": e["server_addr"], "pack_url": pack_url(e),
                 "zip": src, "count": len(idx), "total": total, "replaced": replaced,
@@ -1481,9 +1590,46 @@ def prism_status(admin, host=""):
 class Job:
     """Jedna długa operacja naraz (start/stop/backup/aktualizacja…), wynik na żywo."""
 
+    INTERRUPTED = -1   # panel zrestartował się w trakcie (np. po aktualizacji panelu)
+
     def __init__(self):
         self.lock = threading.Lock()
         self.name, self.label, self.output, self.rc, self.running, self.started = None, None, [], None, False, None
+        self._saved = 0
+
+    def save(self, force=False):
+        """Ostatnie zadanie na dysku, żeby restart panelu go nie zgubił (najwyżej raz na 2 s)."""
+        if not force and time.time() - self._saved < 2:
+            return
+        self._saved = time.time()
+        with self.lock:
+            d = {"name": self.name, "label": self.label, "rc": self.rc, "running": self.running,
+                 "started": self.started, "output": self.output[-400:]}
+        try:
+            write_atomic(JOB_FILE, json.dumps(d, ensure_ascii=False))
+            os.chmod(JOB_FILE, 0o600)
+        except OSError:
+            pass
+
+    def load(self):
+        try:
+            d = json.loads(read(JOB_FILE, "{}"))
+        except ValueError:
+            return
+        if not isinstance(d, dict) or not d.get("name"):
+            return
+        out = [str(x) for x in d.get("output") or []][-800:]
+        rc = d.get("rc")
+        if d.get("running"):
+            out.append("✘ Panel został zrestartowany w trakcie tej operacji (np. po aktualizacji panelu). "
+                       "Mogła się nie dokończyć — sprawdź stan serwera i log: journalctl -u gtnh -u gtnh-web.")
+            rc = self.INTERRUPTED
+        with self.lock:
+            self.name, self.label, self.output, self.running = str(d["name"]), str(d.get("label") or ""), out, False
+            self.rc = rc if isinstance(rc, int) else None
+            self.started = d.get("started") if isinstance(d.get("started"), (int, float)) else None
+        if d.get("running"):
+            self.save(force=True)
 
     def start(self, name, label, args):
         with self.lock:
@@ -1495,7 +1641,11 @@ class Job:
 
         def go():
             REQ.lang = lang
-            self._run(args)
+            try:
+                self._run(args)
+            finally:
+                self.save(force=True)
+        self.save(force=True)
         threading.Thread(target=go, daemon=True).start()
         return True
 
@@ -1503,6 +1653,7 @@ class Job:
         with self.lock:
             self.output.append(line)
             del self.output[:-800]
+        self.save()
 
     def _run(self, args):
         if callable(args):  # operacja w Pythonie (backup/przywracanie ServerUtilities)
@@ -1522,6 +1673,7 @@ class Job:
                 with self.lock:
                     self.output.append(ANSI.sub("", line.rstrip("\n")))
                     del self.output[:-800]
+                self.save()
             rc = p.wait()
         except OSError as e:
             with self.lock:
@@ -1893,7 +2045,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
-        self.send_header("Cache-Control", "no-store")
+        if "Cache-Control" not in (extra or {}):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
@@ -1902,6 +2055,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        if isinstance(body, dict) and isinstance(body.get("error"), str):
+            body = {**body, "error": tr_msg(body["error"])}
         if not isinstance(body, bytes):
             body = json.dumps(body, ensure_ascii=False).encode()
         self._headers(code, ctype, len(body), extra)
@@ -2379,7 +2534,8 @@ class Handler(BaseHTTPRequestHandler):
         m = prism_meta()
         if not m:
             raise ApiError(404, "instancja nie jest zbudowana")
-        return self._file(prism_path("out", m["file"]))
+        f = m.get("public_file") if prism_settings()["public"] else None
+        return self._file(prism_path("out", f or m["file"]), m["file"])
 
     def prism_public(self, path):
         """Bez logowania, tylko odczyt: zip startowy, pack.toml, index.toml i pliki z indeksu.
@@ -2393,6 +2549,8 @@ class Handler(BaseHTTPRequestHandler):
             rel = unquote(path[len("/client/"):])
             if not s["public"]:
                 return self._send(404, {"error": "nie ma takiej strony"})
+            if not (m and m.get("public_file")):     # build sprzed podziału: tylko zip z tokenem
+                m = None
             if rel == "info":
                 if not m:
                     return self._send(404, {"error": "instancja nie jest zbudowana"})
@@ -2411,7 +2569,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body, "application/toml; charset=utf-8", {"Cache-Control": "no-cache"})
         if rel == m["file"]:
             audit("-", None, ip, "prism-download", rel, True)
-            return self._file(prism_path("out", rel))
+            return self._file(prism_path("out", m["public_file"] if path.startswith("/client/") else rel), rel)
         hit = prism_member(m, rel)
         if not hit:
             return self._send(404, {"error": "nie ma takiego pliku"})
@@ -2681,6 +2839,7 @@ def main():
     if not os.path.exists(USERS_FILE) and hasattr(os, "geteuid") and os.geteuid() == 0:
         init_users()
     load_sessions()
+    JOB.load()
     if not load_users():
         print(f"Brak kont w {USERS_FILE} — utwórz: gtnh web user add <login> --role admin", flush=True)
     threading.Thread(target=METRICS.loop, daemon=True).start()

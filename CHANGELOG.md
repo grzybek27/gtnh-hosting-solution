@@ -4,6 +4,9 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+### Added
+- GTNH beta channel: `gtnh update beta`, or `PACK_CHANNEL=beta` to follow betas and release candidates of the next version; explicit pre-release versions are found under `ServerPacks/betas/`.
+
 ### Security
 - Root never follows symlinks or runs code from the group-writable trees (`overlay/`, `server/`, `state/`); files there are written atomically through private temp files.
 - Post-build hooks moved to `/etc/gtnh/hooks/post-build.d` (root-owned); `overlay/hooks/post-build.d` is ignored with a warning.

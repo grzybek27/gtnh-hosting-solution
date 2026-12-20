@@ -1208,6 +1208,52 @@ cmd_rollback() {
   backup_restore "$f" && state_set previous_version "$cur"
 }
 
+# Unattended update (gtnh-update.timer, `gtnh schedule update`): only updates
+# within the same GTNH version line (2.9.2 → 2.9.3; on the beta channel also
+# 2.9.0-beta-1 → 2.9.0-RC-1), only while the server runs, and rolls back to
+# the pre-update backup when the new version does not start.
+cmd__autoupdate() {
+  need_root
+  local cur final cm tm t0
+  cur=$(state_get version || true)
+  [[ -n $cur ]] || { info "$(_t 'Automatic update: nothing installed yet.')"; return 0; }
+  if ! running; then info "$(_t 'Automatic update skipped: the server is not running.')"; return 0; fi
+  resolve_target latest
+  final=$T_VER
+  if [[ $final == "$cur" ]] || ! pack_ver_lt "$cur" "$final"; then
+    ok "$(_t 'GTNH: %s — up to date.' "$cur")"; return 0
+  fi
+  cm=$(minor_of "$cur" || true); tm=$(minor_of "$final" || true)
+  if [[ ${cur%%.*} != "${final%%.*}" || -z $cm || $cm != "$tm" ]]; then
+    warn "$(_t 'GTNH %s is available, but a new version line migrates the world: update by hand (gtnh update --dry-run, then gtnh update).' "$final")"
+    return 0
+  fi
+  if [[ $(state_get autoupdate-failed 2>/dev/null || true) == "$final" ]]; then
+    warn "$(_t 'Automatic update to %s failed before and is not retried; update by hand: gtnh update %s' "$final" "$final")"
+    return 0
+  fi
+  info "$(_t 'Automatic update: GTNH %s → %s' "$cur" "$final")"
+  t0=$(date +%s)
+  if ( ASSUME_YES=1; cmd_update --no-start "$final" ) && ( server_start wait ); then
+    rm -f "$STATE/autoupdate-failed"
+    ok "$(_t 'Automatic update finished: GTNH %s is running.' "$final")"
+    return 0
+  fi
+  warn "$(_t 'Automatic update to %s failed.' "$final")"
+  # Roll back only if this run got as far as replacing the server: the backup
+  # it made is newer than the start of this run.
+  local b
+  b=$(find "$BACKUP_DIR" -maxdepth 1 -name "gtnh-*-$cur-update.tar.zst" -newermt "@$t0" -printf '%f\n' | sort -r | head -n1)
+  if [[ $(state_get version || true) != "$cur" && -n $b ]]; then
+    state_set autoupdate-failed "$final"   # a download error is retried next night; a bad start is not
+    warn "$(_t 'Rolling back to %s.' "$cur")"
+    server_stop now || true
+    ( ASSUME_YES=1; cmd_rollback ) || { warn "$(_t 'Rollback failed — check: gtnh status, gtnh backup list')"; exit 1; }
+  fi
+  running || ( server_start wait ) || warn "$(_t 'Server did not come back — check: gtnh logs')"
+  exit 1
+}
+
 cmd_rebuild() {
   need_root
   local ver was=0; ver=$(state_get version || true)
@@ -1518,7 +1564,7 @@ cmd_schedule() {
   case $what in
     show)
       systemctl list-timers 'gtnh-*' --all --no-pager ;;
-    backup|restart)
+    backup|restart|update)
       [[ -n $spec ]] || die "$(_t "Usage: gtnh schedule %s <OnCalendar|off>   (e.g. '*-*-* 04:30' or 'daily')" "$what")"
       if [[ $spec == off ]]; then
         systemctl disable --now "gtnh-$what.timer"; ok "$(_t 'Schedule %s disabled.' "$what")"; return 0
@@ -1528,7 +1574,7 @@ cmd_schedule() {
       printf '[Timer]\nOnCalendar=\nOnCalendar=%s\n' "$spec" > "/etc/systemd/system/gtnh-$what.timer.d/schedule.conf"
       systemctl daemon-reload; systemctl enable --now "gtnh-$what.timer"
       ok "$(_t 'Schedule %s: %s (next: %s)' "$what" "$spec" "$(systemctl show -p NextElapseUSecRealtime --value "gtnh-$what.timer")")" ;;
-    *) die "$(_t 'Usage: gtnh schedule [show | backup <spec|off> | restart <spec|off>]')" ;;
+    *) die "$(_t 'Usage: gtnh schedule [show | backup <spec|off> | restart <spec|off> | update <spec|off>]')" ;;
   esac
 }
 
@@ -1856,6 +1902,7 @@ EOF
   cat > /etc/systemd/system/gtnh-backup.service <<EOF
 [Unit]
 Description=GTNH scheduled backup
+After=gtnh-update.service
 
 [Service]
 Type=oneshot
@@ -1877,6 +1924,7 @@ EOF
   cat > /etc/systemd/system/gtnh-restart.service <<EOF
 [Unit]
 Description=GTNH scheduled restart (with player warning)
+After=gtnh-update.service
 
 [Service]
 Type=oneshot
@@ -1888,6 +1936,27 @@ Description=GTNH scheduled restart
 
 [Timer]
 OnCalendar=*-*-* 04:30:00
+
+[Install]
+WantedBy=timers.target
+EOF
+  cat > /etc/systemd/system/gtnh-update.service <<EOF
+[Unit]
+Description=GTNH automatic update (rolls back if the new version does not start)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=4h
+Nice=5
+ExecStart=$GTNH_HOME/bin/gtnh _autoupdate
+EOF
+  cat > /etc/systemd/system/gtnh-update.timer <<'EOF'
+[Unit]
+Description=GTNH automatic update
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=10min
 
 [Install]
 WantedBy=timers.target
@@ -2156,7 +2225,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   rebuild                      złóż serwer ponownie (zastosuj overlay)
 
   backup [create [--tag X] [--prune] | list | restore <plik|latest> [--overlay] | prune]
-  schedule [show | backup <kiedy|off> | restart <kiedy|off>]
+  schedule [show | backup <kiedy|off> | restart <kiedy|off> | update <kiedy|off>]
 
   mods [list [--extra|--disabled] | search X | add URL|PLIK | remove PLIK | disable WZORZEC | enable WZORZEC]
   config [changes | capture [--all|plik…] | diff F | edit F | set F K V | get F [K] | unset F K | list]
@@ -2186,7 +2255,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   rebuild                      rebuild the server (apply overlay)
 
   backup [create [--tag X] [--prune] | list | restore <file|latest> [--overlay] | prune]
-  schedule [show | backup <when|off> | restart <when|off>]
+  schedule [show | backup <when|off> | restart <when|off> | update <when|off>]
 
   mods [list [--extra|--disabled] | search X | add URL|FILE | remove FILE | disable PATTERN | enable PATTERN]
   config [changes | capture [--all|file…] | diff F | edit F | set F K V | get F [K] | unset F K | list]
@@ -2246,6 +2315,7 @@ main() {
     _pre-start) cmd__pre_start ;;
     _launch) cmd__launch ;;
     _post-start) cmd__post_start ;;
+    _autoupdate) cmd__autoupdate ;;
     _stop) cmd__stop "$@" ;;
     *) cmd_help; warn "$(_t 'Unknown command: %s' "$c")"; exit 1 ;;
   esac
@@ -2445,7 +2515,7 @@ PL_MSG+=(
   ['Schedule %s disabled.']='Wyłączono harmonogram %s.'
   ['Invalid OnCalendar format: %s']='Nieprawidłowy format OnCalendar: %s'
   ['Schedule %s: %s (next: %s)']='Harmonogram %s: %s (następny: %s)'
-  ['Usage: gtnh schedule [show | backup <spec|off> | restart <spec|off>]']='Użycie: gtnh schedule [show | backup <spec|off> | restart <spec|off>]'
+  ['Usage: gtnh schedule [show | backup <spec|off> | restart <spec|off> | update <spec|off>]']='Użycie: gtnh schedule [show | backup <spec|off> | restart <spec|off> | update <spec|off>]'
   ['Web panel:']='Panel WWW:'
   ['%s● running%s  %s']='%s● działa%s  %s'
   ['%s○ disabled%s  (gtnh web enable)']='%s○ wyłączony%s  (gtnh web enable)'
@@ -2601,6 +2671,16 @@ PL_MSG+=(
   ['Download failed: %s']='Pobieranie nie powiodło się: %s'
   ['an IP address, e.g. 0.0.0.0 or 127.0.0.1']='adres IP, np. 0.0.0.0 lub 127.0.0.1'
   ['No such key: %s']='Nie ma takiego klucza: %s'
+  ['Automatic update: nothing installed yet.']='Automatyczna aktualizacja: nic jeszcze nie zainstalowano.'
+  ['Automatic update skipped: the server is not running.']='Automatyczna aktualizacja pominięta: serwer nie działa.'
+  ['GTNH %s is available, but a new version line migrates the world: update by hand (gtnh update --dry-run, then gtnh update).']='Dostępne jest GTNH %s, ale nowa linia wersji migruje świat: zaktualizuj ręcznie (gtnh update --dry-run, potem gtnh update).'
+  ['Automatic update to %s failed before and is not retried; update by hand: gtnh update %s']='Automatyczna aktualizacja do %s już się nie udała i nie będzie ponawiana; zaktualizuj ręcznie: gtnh update %s'
+  ['Automatic update: GTNH %s → %s']='Automatyczna aktualizacja: GTNH %s → %s'
+  ['Automatic update finished: GTNH %s is running.']='Automatyczna aktualizacja zakończona: GTNH %s działa.'
+  ['Automatic update to %s failed.']='Automatyczna aktualizacja do %s nie powiodła się.'
+  ['Rolling back to %s.']='Wycofywanie do %s.'
+  ['Rollback failed — check: gtnh status, gtnh backup list']='Wycofanie nie powiodło się — sprawdź: gtnh status, gtnh backup list'
+  ['Server did not come back — check: gtnh logs']='Serwer nie wstał ponownie — sprawdź: gtnh logs'
   ['GTNH %s is a test release (beta/RC): expect bugs. An update backup is made first; gtnh rollback returns to the previous version with its world.']='GTNH %s to wydanie testowe (beta/RC): mogą być błędy. Najpierw powstaje kopia; gtnh rollback przywraca poprzednią wersję razem ze światem.'
 )
 

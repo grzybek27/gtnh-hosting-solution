@@ -63,7 +63,7 @@ validate() {
       (( ${#a[2]} <= 256 )) && [[ ${a[2]} != *[[:cntrl:]]* ]] || refuse "bad value" ;;
     schedule)
       nargs 3
-      [[ ${a[1]} == backup || ${a[1]} == restart ]] || refuse "bad schedule target"
+      [[ ${a[1]} == backup || ${a[1]} == restart || ${a[1]} == update ]] || refuse "bad schedule target"
       [[ ${a[2]} =~ $RE_SPEC ]] || refuse "bad schedule spec" ;;
     mods)
       (( n >= 2 )) || refuse "bad mods call"

@@ -174,3 +174,72 @@ fake_server() {
   run resolve_target '2.9.0/../x'
   [ "$status" -ne 0 ]
 }
+
+# Automatic update: stubs for the parts that touch the network and systemd.
+au_setup() {
+  GTNH_USER=$(id -un)
+  printf '%s\n' "$1" > "$STATE/version"
+  NEXT=$2 UPD_RC=${3:-0} START_RC=${4:-0}
+  running() { return 0; }
+  resolve_target() { T_VER=$NEXT; }
+  cmd_update() {
+    echo "UPDATE $*"
+    [[ $UPD_RC == dl ]] && return 1        # failed before touching the server
+    : > "$BACKUP_DIR/gtnh-20990101-000000-$(cat "$STATE/version")-update.tar.zst"
+    printf '%s\n' "$NEXT" > "$STATE/version"
+    return "$UPD_RC"
+  }
+  server_start() { echo START; return "$START_RC"; }
+  server_stop() { :; }
+  cmd_rollback() { echo ROLLBACK; printf '%s\n' "$CUR0" > "$STATE/version"; }
+  CUR0=$1
+  mkdir -p "$BACKUP_DIR"
+}
+
+@test "autoupdate: a patch release is installed and the server checked" {
+  au_setup 2.9.2 2.9.3
+  run cmd__autoupdate
+  [ "$status" -eq 0 ]
+  [[ $output == *"UPDATE --no-start 2.9.3"* ]]
+  [[ $output == *START* ]]
+  [[ $output != *ROLLBACK* ]]
+  [ "$(cat "$STATE/version")" = 2.9.3 ]
+}
+
+@test "autoupdate: up to date, or a new version line, changes nothing" {
+  au_setup 2.9.3 2.9.3
+  run cmd__autoupdate
+  [ "$status" -eq 0 ]; [[ $output != *UPDATE* ]]
+  au_setup 2.8.4 2.9.3
+  run cmd__autoupdate
+  [ "$status" -eq 0 ]; [[ $output != *UPDATE* ]]
+  [[ $output == *"gtnh update --dry-run"* ]]
+}
+
+@test "autoupdate: a version that does not start is rolled back and not retried" {
+  au_setup 2.9.2 2.9.3 0 1
+  run cmd__autoupdate
+  [ "$status" -eq 1 ]
+  [[ $output == *ROLLBACK* ]]
+  [ "$(cat "$STATE/version")" = 2.9.2 ]
+  [ "$(cat "$STATE/autoupdate-failed")" = 2.9.3 ]
+  au_setup 2.9.2 2.9.3
+  run cmd__autoupdate
+  [ "$status" -eq 0 ]; [[ $output != *UPDATE* ]]
+}
+
+@test "autoupdate: a download error neither rolls back nor blocks the next try" {
+  au_setup 2.9.2 2.9.3 dl
+  run cmd__autoupdate
+  [ "$status" -eq 1 ]
+  [[ $output != *ROLLBACK* ]]
+  [ ! -e "$STATE/autoupdate-failed" ]
+  [ "$(cat "$STATE/version")" = 2.9.2 ]
+}
+
+@test "autoupdate: skipped while the server is stopped" {
+  au_setup 2.9.2 2.9.3
+  running() { return 1; }
+  run cmd__autoupdate
+  [ "$status" -eq 0 ]; [[ $output != *UPDATE* ]]
+}

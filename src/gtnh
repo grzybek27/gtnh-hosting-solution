@@ -918,7 +918,8 @@ cmd_status() {
         printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s● crashed, restarting%s (restarts so far: %s; gtnh logs)' "$C_R" "$C_0" "$(systemctl show -p NRestarts --value "$UNIT" 2>/dev/null)")"
       else printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s● starting%s' "$C_Y" "$C_0")"; fi ;;
     failed) printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s● failed%s (gtnh logs)' "$C_R" "$C_0")" ;;
-    *) printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s○ stopped%s' "$C_D" "$C_0")" ;;
+    *) printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s○ stopped%s' "$C_D" "$C_0")"
+       grep -qs '^eula=true' "$SERVER_DIR/eula.txt" || printf '  %-11s%s\n' "" "$(_t 'EULA not accepted (gtnh eula accept)')" ;;
   esac
   if [[ $pid != 0 ]]; then
     printf '  %-11s%s\n' "$(_t 'Process:')" "$(printf 'PID %s, RAM %s, CPU %s%%' "$pid" \
@@ -930,7 +931,8 @@ cmd_status() {
   printf '  %-11s%s\n' "JVM:" "heap $heap MB, GC $gc"
   printf '  %-11s%s\n' "$(_t 'CT RAM:')" "$(mem_total_mb) MB"
   printf '  %-11s%s\n' "$(_t 'Disk:')" "$(_t '%s free' "$(df -Ph "$GTNH_HOME" | awk 'NR==2 {print $4}')")"
-  printf '  %-11s%s\n' "Backup:" "$(backup_list | head -n1 || true)"
+  local lb; lb=$(backup_list | head -n1 || true)
+  printf '  %-11s%s\n' "Backup:" "${lb:-$(_t 'none')}"
   local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}')
   printf '  %-11s%s\n' "$(_t 'Address:')" "${ip:-?}:$(sed -n 's/^server-port=//p' "$SERVER_DIR/server.properties" 2>/dev/null || echo 25565)"
   local nmods; nmods=$(find "$OVERLAY/mods" -name '*.jar' 2>/dev/null | wc -l)
@@ -1056,6 +1058,9 @@ update_report() {
   cl=$(find "$new" -maxdepth 1 -type f -iname 'changelog*.md' | sort -V | tail -n1)
   if [[ -n $cl ]]; then
     info "$(_t 'Pack changelog: %s (%s mods updated)' "${cl##*/}" "$(grep -c '^# Updated - ' "$cl" || true)")"
+    local clfrom; clfrom=$(sed -nE 's/.*from ([^ ]+) to .*/\1/p' <<<"${cl##*/}")
+    [[ -n $from && -n $clfrom && $clfrom != "$from" ]] \
+      && info "$(_t 'That changelog only covers %s → %s; the mod changes above cover the whole update.' "$clfrom" "$to")"
     # New/removed mods only; per-mod release notes stay in the file
     awk '/^# / { sec = ($0 ~ /^# (New|Removed|Deleted)[A-Za-z ]*Mods?:/); if (sec) print "    " $0; next }
          sec && /^> *\*/ { sub(/^> */, ""); print "      " $0 }' "$cl" | head -n 30 || true
@@ -2734,6 +2739,7 @@ PL_MSG+=(
   ['Download failed: %s']='Pobieranie nie powiodło się: %s'
   ['an IP address, e.g. 0.0.0.0 or 127.0.0.1']='adres IP, np. 0.0.0.0 lub 127.0.0.1'
   ['No such key: %s']='Nie ma takiego klucza: %s'
+  ['That changelog only covers %s → %s; the mod changes above cover the whole update.']='Ten changelog obejmuje tylko %s → %s; zmiany modów powyżej obejmują całą aktualizację.'
   ['Usage: gtnh profile [SECONDS 10-1800] [--local] | health | cancel']='Użycie: gtnh profile [SEKUNDY 10-1800] [--local] | health | cancel'
   ['spark is not installed. It ships with GTNH 2.9.3 and newer; on older packs add sparkNH with gtnh mods add.']='spark nie jest zainstalowany. Jest w GTNH 2.9.3 i nowszych; na starszych paczkach dodaj sparkNH przez gtnh mods add.'
   ['The result is uploaded to spark.lucko.me (an unlisted link anyone with it can open). Keep it on the server instead: --local']='Wynik trafi na spark.lucko.me (niepubliczny link, otworzy go każdy, kto go ma). Aby zostawić go na serwerze: --local'

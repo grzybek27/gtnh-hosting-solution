@@ -93,7 +93,7 @@ msg_ok "Container $CTID created and started"
 msg_info "Waiting for the container network"
 for _ in $(seq 1 30); do pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 2; done
 pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 || die "Container has no network/DNS."
-msg_ok "Network reachable"
+msg_ok "Container network is up"
 
 tmp=$(mktemp -d)
 fetch install/gtnh-install.sh >"$tmp/install.sh" || die "Cannot fetch install/gtnh-install.sh"

@@ -1,0 +1,194 @@
+name: Install test
+
+# End-to-end test of install/gtnh-install.sh: runs it in a Debian 13 container
+# with systemd as PID 1, the same way misc/gtnh-standalone.sh runs it in an
+# LXC (misc/install-shim.func + GTNH_LOCAL_SRC = this checkout), then checks
+# the result. The GTNH server pack and Java are really downloaded; the pack
+# zip is cached between runs (except on the weekly run, which tests the full
+# download). The Minecraft server itself is never started.
+
+on:
+  pull_request:
+    paths:
+      - "install/**"
+      - "src/**"
+      - "misc/**"
+      - ".github/workflows/install-test.yml"
+  push:
+    branches: [main]
+    paths:
+      - "install/**"
+      - "src/**"
+      - "misc/**"
+      - ".github/workflows/install-test.yml"
+  schedule:
+    - cron: "41 5 * * 1"   # Mondays 05:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Install in Debian 13 (systemd)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CT: gtnh-ci
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same lookup as resolve_target in src/gtnh, so the cached zip has the
+      # exact name the installer will look for in /opt/gtnh/downloads.
+      - name: Resolve the latest GTNH server pack
+        id: pack
+        run: |
+          name=$(curl -fsSL --retry 3 https://www.gtnewhorizons.com/downloads/ \
+            | grep -oE 'GT_New_Horizons_[0-9][^_"/<> ]*_Server_Java_17[-_][0-9]+\.zip' \
+            | sort -uV | tail -n1 || true)
+          echo "pack: ${name:-<not found>}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the server pack
+        if: steps.pack.outputs.name != '' && github.event_name != 'schedule'
+        uses: actions/cache@v4
+        with:
+          path: ~/gtnh-cache
+          key: gtnh-pack-${{ steps.pack.outputs.name }}
+
+      - name: Download the server pack (cache miss)
+        if: steps.pack.outputs.name != '' && github.event_name != 'schedule'
+        env:
+          PACK: ${{ steps.pack.outputs.name }}
+        run: |
+          mkdir -p ~/gtnh-cache
+          if [ -s ~/gtnh-cache/"$PACK" ]; then echo "cached: $PACK"; exit 0; fi
+          curl -fL --retry 5 --retry-delay 3 -sS -o ~/gtnh-cache/"$PACK.part" \
+            "https://downloads.gtnewhorizons.com/ServerPacks/$PACK"
+          mv ~/gtnh-cache/"$PACK.part" ~/gtnh-cache/"$PACK"
+          ls -l ~/gtnh-cache
+
+      - name: Start a Debian 13 container with systemd
+        run: |
+          docker build -q -t gtnh-ci-trixie - <<'EOF'
+          FROM debian:trixie
+          ENV container=docker
+          RUN apt-get update \
+           && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus \
+           && rm -rf /var/lib/apt/lists/*
+          STOPSIGNAL SIGRTMIN+3
+          CMD ["/sbin/init"]
+          EOF
+          docker run -d --name "$CT" --hostname gtnh --privileged --cgroupns=private gtnh-ci-trixie
+          for _ in $(seq 1 60); do
+            st=$(docker exec "$CT" systemctl is-system-running 2>/dev/null || true)
+            case $st in running|degraded) break ;; esac
+            sleep 1
+          done
+          echo "systemd: $st"
+          case $st in running|degraded) ;; *) docker logs "$CT"; exit 1 ;; esac
+          docker exec "$CT" systemctl --failed --no-pager || true
+
+      - name: Copy the installer and sources in
+        env:
+          PACK: ${{ steps.pack.outputs.name }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          docker exec "$CT" mkdir -p /root/gtnh-src/src /opt/gtnh/downloads
+          docker cp install/gtnh-install.sh "$CT":/root/gtnh-install.sh
+          docker cp misc/install-shim.func "$CT":/root/gtnh-install-shim.func
+          for f in gtnh gtnh-web gtnh-web.html gtnh-priv; do
+            docker cp "src/$f" "$CT:/root/gtnh-src/src/$f"
+          done
+          # pre-seed the cached zip: fetch_release uses downloads/<name> as is
+          # (the weekly run skips this and lets the installer download it)
+          if [ "$EVENT" != schedule ] && [ -n "$PACK" ] && [ -s ~/gtnh-cache/"$PACK" ]; then
+            docker cp ~/gtnh-cache/"$PACK" "$CT:/opt/gtnh/downloads/$PACK"
+            echo "seeded $PACK"
+          fi
+
+      - name: Run install/gtnh-install.sh
+        run: |
+          # exactly how misc/gtnh-standalone.sh runs it inside the container
+          docker exec "$CT" env LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            GTNH_LOCAL_SRC=/root/gtnh-src GTNH_ACCEPT_EULA=yes GTNH_START=no \
+            bash -c 'FUNCTIONS_FILE_PATH="$(cat /root/gtnh-install-shim.func)" bash /root/gtnh-install.sh'
+
+      - name: Check the installation
+        run: |
+          want=$(sed -n 's/^GTNH_CLI_VERSION="\(.*\)"/\1/p' src/gtnh | head -n1)
+          docker exec -i -e WANT_VERSION="$want" "$CT" bash -s <<'EOF'
+          set -uo pipefail
+          H=/opt/gtnh
+          fail=0
+          check() {  # <description> <command…>
+            local d=$1; shift
+            if "$@"; then echo "ok   - $d"; else echo "FAIL - $d"; fail=1; fi
+          }
+          owner_mode() {  # <path> <user:group mode>
+            local got; got=$(stat -c '%U:%G %a' "$1" 2>&1)
+            check "$1 is $2 (got: $got)" test "$got" = "$2"
+          }
+
+          for f in gtnh gtnh-priv gtnh-web gtnh-web.html; do
+            check "$H/bin/$f exists" test -f "$H/bin/$f"
+          done
+          got=$(gtnh version)
+          check "gtnh version is $WANT_VERSION (got: $got)" test "$got" = "$WANT_VERSION"
+          check "state/version is set ($(cat $H/state/version 2>/dev/null))" test -s "$H/state/version"
+          check "eula.txt accepts the EULA" grep -qx 'eula=true' "$H/server/eula.txt"
+          check "gtnh.service is not running" bash -c '! systemctl is-active --quiet gtnh.service'
+
+          check "gtnh-web.service is active" systemctl is-active --quiet gtnh-web.service
+          code=000
+          for _ in $(seq 1 30); do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/ 2>/dev/null || true)
+            [ "$code" = 200 ] && break; sleep 1
+          done
+          check "GET http://127.0.0.1:8080/ returns 200 (got: $code)" test "$code" = 200
+          check "/root/gtnh-web.creds exists" test -s /root/gtnh-web.creds
+
+          check "user gtnh-web exists" id gtnh-web
+          check "/etc/sudoers.d/gtnh-web is valid" visudo -cf /etc/sudoers.d/gtnh-web
+          check "gtnh-web may run gtnh-priv check" sudo -u gtnh-web sudo -n "$H/bin/gtnh-priv" check
+          rc=0; sudo -u gtnh-web sudo -n "$H/bin/gtnh-priv" status >/dev/null 2>&1 || rc=$?
+          check "gtnh-priv refuses 'status' with exit 64 (got: $rc)" test "$rc" = 64
+
+          check "gtnh doctor exits 0" gtnh doctor
+          check "GTNH_LANG=pl gtnh help is Polish" bash -c 'GTNH_LANG=pl gtnh help | grep -q "menedżer serwera"'
+          check "GTNH_LANG=en gtnh help is English" bash -c 'GTNH_LANG=en gtnh help | grep -q "server manager"'
+
+          for d in server overlay; do
+            check "$H/$d is group gtnh" test "$(stat -c %G "$H/$d")" = gtnh
+            bad=$(find "$H/$d" -type d ! -perm -2000 | head -n 5)
+            check "every directory under $H/$d is setgid${bad:+ (not: $bad)}" test -z "$bad"
+            bad=$(find "$H/$d" ! -group gtnh | head -n 5)
+            check "everything under $H/$d is group gtnh${bad:+ (not: $bad)}" test -z "$bad"
+          done
+          # owners as created by setup_web_user in src/gtnh
+          owner_mode "$H/state/prism" "gtnh-web:gtnh 2770"
+          owner_mode "$H/state/upload" "root:gtnh 2770"
+          owner_mode /etc/gtnh/web "gtnh-web:gtnh 700"
+          owner_mode "$H/bin/gtnh-priv" "root:root 755"
+          owner_mode /etc/sudoers.d/gtnh-web "root:root 440"
+
+          exit $fail
+          EOF
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker exec "$CT" bash -c '
+            echo "=== /root/.gtnh-install.log (last 150 lines, apt noise filtered) ==="; grep -vE "^(Get|Preparing|Unpacking|Selecting|Setting up|Processing|\(Reading)" /root/.gtnh-install.log | tail -n 150
+            echo "=== journalctl -u gtnh-web ==="; journalctl -u gtnh-web --no-pager -n 200
+            echo "=== systemctl --failed ==="; systemctl --failed --no-pager
+            echo "=== ls -la /opt/gtnh /opt/gtnh/state ==="; ls -la /opt/gtnh /opt/gtnh/state
+          ' || docker logs "$CT" | tail -n 100
+
+      - name: Remove the container
+        if: always()
+        run: docker rm -f "$CT" >/dev/null 2>&1 || true

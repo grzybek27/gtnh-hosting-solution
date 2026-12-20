@@ -632,10 +632,7 @@ def players_data():
             "max": (now.get("players") or {}).get("max", 0), "running": bool(now.get("ready")),
             "whitelist_on": server_props().get("white-list", "false") == "true",
             "whitelist": sorted((x.get("name", "?") for x in json_list("whitelist.json")), key=str.lower),
-            "ops": sorted(({"name": x.get("name", "?"), "level": x.get("level", 4)} for x in json_list("ops.json")),
-                          key=lambda x: x["name"].lower()),
-            "bans": [{"name": x.get("name", "?"), "reason": x.get("reason", ""), "created": x.get("created", ""),
-                      "source": x.get("source", "")} for x in json_list("banned-players.json")]}
+            "ops": sorted(({"name": x.get("name", "?")} for x in json_list("ops.json")), key=lambda x: x["name"].lower())}
 
 
 def logs(cursor, n=400):
@@ -2137,9 +2134,8 @@ class Handler(BaseHTTPRequestHandler):
         op, name = d.get("op"), str(d.get("name", ""))
         reason = re.sub(r"[\r\n]", " ", str(d.get("reason", "")))[:200]
         cmds = {"whitelist-add": f"whitelist add {name}", "whitelist-remove": f"whitelist remove {name}",
-                "whitelist-on": "whitelist on", "whitelist-off": "whitelist off", "op": f"op {name}",
-                "deop": f"deop {name}", "kick": f"kick {name} {reason}".strip(),
-                "ban": f"ban {name} {reason}".strip(), "pardon": f"pardon {name}"}
+                "whitelist-on": "whitelist on", "whitelist-off": "whitelist off",
+                "kick": f"kick {name} {reason}".strip()}
         if op not in cmds:
             raise ApiError(400, "nieznana operacja")
         if op not in ("whitelist-on", "whitelist-off") and not NICK.match(name):
@@ -2237,9 +2233,6 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True})
 
     # --- backups
-    def api_get_backups(self, q):
-        return self._send(200, list_backups())
-
     def _backup_path(self, name):
         if not BACKUP_NAME.match(name or ""):
             raise ApiError(400, "nieprawidłowa nazwa")

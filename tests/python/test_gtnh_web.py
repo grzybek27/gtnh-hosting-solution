@@ -241,7 +241,7 @@ class RateLimitTests(unittest.TestCase):
 EXPECTED_ROLE = {
     "api_get_me": "viewer", "api_post_logout": "viewer", "api_post_account_password": "viewer",
     "api_get_status": "viewer", "api_get_metrics": "viewer", "api_get_logs": "viewer", "api_get_logfile": "viewer",
-    "api_get_job": "viewer", "api_get_players": "viewer", "api_get_schedule": "viewer", "api_get_backups": "viewer",
+    "api_get_job": "viewer", "api_get_players": "viewer", "api_get_schedule": "viewer",
     "api_get_mods": "viewer", "api_get_subackups": "viewer",
     "api_post_cmd": "operator", "api_post_players": "operator", "api_post_action": "operator",
     "api_get_users": "admin", "api_post_users": "admin", "api_get_audit": "admin",

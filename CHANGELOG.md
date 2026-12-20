@@ -17,6 +17,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ### Fixed
 - `gtnh java use N` no longer saves a Java version that failed to install; `gtnh prop get` of a missing key exits with an error.
+- Panel: shows a crashed server that systemd is restarting; a job cut off by a panel restart is reported as interrupted instead of vanishing; API errors follow the panel language; the public client-pack download no longer carries the private token; one Cache-Control header.
 
 ## [1.0.0-rc.1] - 2026-12-21
 

@@ -1369,6 +1369,10 @@ cmd_set() {
   in_list "$1" $known || die "$(_t 'Unknown key. Available: %s' "$known")"
   conf_validate "$1" "$2"
   conf_set "$1" "$2"; ok "$1=$2"
+  # systemd's own start/stop timeouts are derived from these: rewrite the units
+  if in_list "$1" START_TIMEOUT STOP_TIMEOUT; then
+    printf -v "$1" '%s' "$2"; write_units && systemctl daemon-reload || true
+  fi
   if [[ $1 == GC && $2 != pack && $2 != auto && ${JVM_MODE:-pack} == pack ]]; then
     warn "$(_t 'GC is used only with JVM_MODE=tuned (now: %s). Enable it: gtnh set JVM_MODE tuned' "$JVM_MODE")"
   fi
@@ -2045,7 +2049,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   rollback                     wróć do poprzedniej wersji (+ świat sprzed aktualizacji)
   rebuild                      złóż serwer ponownie (zastosuj overlay)
 
-  backup [create [--tag X] | list | restore <plik|latest> [--overlay] | prune]
+  backup [create [--tag X] [--prune] | list | restore <plik|latest> [--overlay] | prune]
   schedule [show | backup <kiedy|off> | restart <kiedy|off>]
 
   mods [list [--extra|--disabled] | search X | add URL|PLIK | remove PLIK | disable WZORZEC | enable WZORZEC]
@@ -2075,7 +2079,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   rollback                     return to the previous version (+ the pre-update world)
   rebuild                      rebuild the server (apply overlay)
 
-  backup [create [--tag X] | list | restore <file|latest> [--overlay] | prune]
+  backup [create [--tag X] [--prune] | list | restore <file|latest> [--overlay] | prune]
   schedule [show | backup <when|off> | restart <when|off>]
 
   mods [list [--extra|--disabled] | search X | add URL|FILE | remove FILE | disable PATTERN | enable PATTERN]

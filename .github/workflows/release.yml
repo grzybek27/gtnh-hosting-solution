@@ -38,7 +38,8 @@ jobs:
 
       - name: Lint and test
         run: |
-          shellcheck -x -S warning src/gtnh src/gtnh-priv misc/gtnh-standalone.sh misc/gtnh-update-test.sh
+          shellcheck -x -S warning src/gtnh src/gtnh-priv misc/gtnh-standalone.sh misc/gtnh-update-test.sh misc/prepare-publish.sh
+          shellcheck -x -S error ct/gtnh.sh install/gtnh-install.sh misc/install-shim.func tools/migrate-discopanel.sh
           bats tests/bats
           if [ -d tests/python ]; then python3 -m unittest discover -s tests/python; fi
 

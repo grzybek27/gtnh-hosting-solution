@@ -109,7 +109,7 @@ The proxy handles certificates, and the panel stays on HTTP on the internal netw
 
 1. In NPM, add a *Proxy Host*:
    - Forward: `http://<GTNH container IP>:8080`;
-   - enable *Websockets Support* and *Block Common Exploits*;
+   - enable *Block Common Exploits* (WebSockets are not needed);
    - on the SSL tab, set a Let's Encrypt certificate and enable *Force SSL* and *HTTP/2*.
 2. On the *Advanced* tab, raise the upload size limit (mods, server files) and the response timeout for long operations:
    ```nginx
@@ -123,7 +123,7 @@ The proxy handles certificates, and the panel stays on HTTP on the internal netw
    gtnh set WEB_PROXY_FROM "192.168.8.104"   # IP of the NPM container; separate multiple addresses with spaces
    systemctl restart gtnh-web
    ```
-4. Optionally, block direct access so the panel listens only on the address the proxy connects to. If NPM runs on the same host as the server: `gtnh set WEB_BIND 127.0.0.1`. Otherwise, use the Proxmox firewall on port 8080, open only to the proxy's IP.
+4. Optionally, block direct access: use the Proxmox firewall on the GTNH container so port 8080 is open only to the proxy's IP. (`gtnh set WEB_BIND 127.0.0.1` works only when the proxy runs inside the same container: each LXC has its own network.)
 
 Without `WEB_TRUST_PROXY=yes` the panel ignores `X-Forwarded-*` headers, so nobody can spoof a different IP address.
 

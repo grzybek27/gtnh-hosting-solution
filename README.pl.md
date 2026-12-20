@@ -231,6 +231,8 @@ gtnh schedule restart '*-*-* 04:30'   # opcjonalny codzienny restart z ostrzeże
 
 Backup pomija mody i biblioteki, bo odtwarza się je z paczki i overlay. Dzięki temu jest mały i szybki. Działa z niskim priorytetem CPU/IO, żeby nie zabierać zasobów serwerowi.
 
+Każdy backup zawiera też kopię `overlay/` (Twoje mody, configi i dodatki paczki klienta). Zwykłe przywrócenie odtwarza tylko świat i pliki serwera, a obecny overlay zostaje. Po utracie kontenera użyj `gtnh backup restore PLIK --overlay`, żeby odtworzyć także overlay (obecny trafi do `overlay.pre-restore-*`).
+
 `BACKUP_HOOK` w configu pozwala wysłać backup dalej, np. `gtnh set BACKUP_HOOK 'rclone copy "$1" remote:gtnh/'`.
 
 Paczka GTNH zawiera ServerUtilities z własnymi backupami. `gtnh doctor` podpowie, czy warto je wyłączyć, żeby nie dublować zapisu na dysk.

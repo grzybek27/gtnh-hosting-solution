@@ -16,6 +16,7 @@ First public release candidate.
 - Live backups, restore, rollback; scheduled backups and restarts with player warnings.
 - `gtnh support-bundle [--anonymize]`: diagnostics archive with secrets redacted.
 - English messages by default, Polish with `GTNH_LANG=pl` (or `auto` from the system locale).
+- Backups include a copy of `overlay/`; `gtnh backup restore FILE --overlay` brings it back after losing the container.
 - Input validation for `gtnh set`, `prop set`, `java use` and backup tags; `rebuild` keeps a copy of manually edited configs; `cleanup` never deletes a replaced world without an explicit yes.
 
 ### Safer GTNH updates

@@ -231,6 +231,8 @@ gtnh schedule restart '*-*-* 04:30'   # optional daily restart with a warning
 
 Backups skip mods and libraries, because they are rebuilt from the pack and the overlay. This keeps backups small and fast. They run at low CPU/IO priority so they don't take resources from the server.
 
+Every backup also carries a copy of `overlay/` (your mods, configs and client pack additions). A normal restore brings back only the world and server files and keeps your current overlay. After losing the container, use `gtnh backup restore FILE --overlay` to bring the overlay back as well (the current one is moved to `overlay.pre-restore-*`).
+
 `BACKUP_HOOK` in the config lets you ship the backup elsewhere, e.g. `gtnh set BACKUP_HOOK 'rclone copy "$1" remote:gtnh/'`.
 
 The GTNH pack includes ServerUtilities, which has its own backups. `gtnh doctor` will tell you whether to turn them off to avoid writing to disk twice.

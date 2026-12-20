@@ -752,8 +752,12 @@ backup_create() {
   local -a pfx=(nice -n 10)
   ionice -c3 true 2>/dev/null && pfx+=(ionice -c3)
   local rc=0
+  # overlay/ (your mods, configs, client pack additions) rides along as
+  # .gtnh-overlay/ for disaster recovery: gtnh backup restore FILE --overlay
+  local -a ov=()
+  [[ -d $OVERLAY ]] && ov=(-C "$GTNH_HOME" --transform='flags=r;s,^overlay\(/\|$\),.gtnh-overlay\1,' overlay)
   "${pfx[@]}" tar -C "$SERVER_DIR" --warning=no-file-changed "${ex[@]}" \
-    --use-compress-program="zstd -T0 -$lvl -q" -cf "$f.part" . || rc=$?
+    --use-compress-program="zstd -T0 -$lvl -q" -cf "$f.part" . "${ov[@]}" || rc=$?
   if (( was )); then send_cmd "save-on"; trap - EXIT; fi
   (( rc <= 1 )) || { rm -f "$f.part"; die "$(_t 'tar failed (%s).' "$rc")"; }
   mv "$f.part" "$f"
@@ -774,7 +778,8 @@ backup_prune() {
 backup_list() { find "$BACKUP_DIR" -maxdepth 1 -name 'gtnh-*.tar.zst' -printf '%f\n' 2>/dev/null | sort -r; }
 backup_restore() {
   need_root
-  local f=$1 ver aside
+  local f=${1:-latest} ver aside with_ov=0
+  [[ ${2:-} == --overlay ]] && with_ov=1
   [[ $f == latest ]] && f=$(backup_list | head -n1)
   [[ -f $f ]] || f="$BACKUP_DIR/$f"
   [[ -f $f ]] || die "$(_t 'Backup not found: %s' "$1")"
@@ -786,11 +791,20 @@ backup_restore() {
   local was=0; running && was=1
   server_stop warn
   aside="$GTNH_HOME/server.pre-restore-$(date +%Y%m%d-%H%M%S)"
+  if (( with_ov )); then
+    local tmp ova; ova="$GTNH_HOME/overlay.pre-restore-$(date +%Y%m%d-%H%M%S)"
+    tmp=$(mktemp -d "$GTNH_HOME/.ovrestore.XXXX")
+    tar --use-compress-program=zstd -C "$tmp" -xf "$f" .gtnh-overlay 2>/dev/null \
+      || { rm -rf "$tmp"; die "$(_t 'This backup has no overlay (made before overlay was included).')"; }
+    [[ -d $OVERLAY ]] && mv "$OVERLAY" "$ova"
+    mv "$tmp/.gtnh-overlay" "$OVERLAY"; rm -rf "$tmp"
+    ok "$(_t 'Overlay restored. Previous overlay: %s' "$ova")"
+  fi
   mv "$SERVER_DIR" "$aside"; mkdir -p "$SERVER_DIR"
   rm -f "$STATE/managed.list"
   build_instance "$ver"
   info "$(_t 'Extracting the backup…')"
-  tar --use-compress-program=zstd -C "$SERVER_DIR" -xf "$f"
+  tar --use-compress-program=zstd -C "$SERVER_DIR" --exclude=.gtnh-overlay --exclude=./.gtnh-overlay -xf "$f"
   fix_perms
   # mod set may differ from what the world last saw → auto-confirm block ID changes once
   : > "$STATE/confirm-once"; chown "$GTNH_USER:" "$STATE/confirm-once"
@@ -1157,9 +1171,9 @@ cmd_backup() {
       [[ $tag =~ ^[a-z][a-z0-9]{0,31}$ ]] || die "$(_t 'Invalid backup tag: %s (lowercase letters and digits, starting with a letter)' "$tag")"
       backup_create "$tag"; (( prune )) && backup_prune; return 0 ;;
     list) backup_list | while IFS= read -r b; do printf '%-60s %s\n' "$b" "$(du -h --apparent-size "$BACKUP_DIR/$b" | cut -f1)"; done ;;
-    restore) backup_restore "${1:-latest}" ;;
+    restore) backup_restore "${1:-latest}" "${2:-}" ;;
     prune) backup_prune ;;
-    *) die "$(_t 'Usage: gtnh backup [create [--tag X] [--prune] | list | restore <file|latest> | prune]')" ;;
+    *) die "$(_t 'Usage: gtnh backup [create [--tag X] [--prune] | list | restore <file|latest> [--overlay] | prune]')" ;;
   esac
 }
 
@@ -1493,7 +1507,7 @@ cmd_doctor() {
 cmd_cleanup() {
   need_root
   local d
-  for d in "$GTNH_HOME"/server.pre-restore-*; do
+  for d in "$GTNH_HOME"/server.pre-restore-* "$GTNH_HOME"/overlay.pre-restore-*; do
     [[ -d $d ]] || continue
     # the only copy of a replaced world: never delete it without an explicit yes
     if confirm "$(_t 'Remove %s (%s)?' "$d" "$(du -sh "$d" | cut -f1)")" n; then rm -rf "$d"
@@ -2031,7 +2045,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   rollback                     wróć do poprzedniej wersji (+ świat sprzed aktualizacji)
   rebuild                      złóż serwer ponownie (zastosuj overlay)
 
-  backup [create [--tag X] | list | restore <plik|latest> | prune]
+  backup [create [--tag X] | list | restore <plik|latest> [--overlay] | prune]
   schedule [show | backup <kiedy|off> | restart <kiedy|off>]
 
   mods [list [--extra|--disabled] | search X | add URL|PLIK | remove PLIK | disable WZORZEC | enable WZORZEC]
@@ -2061,7 +2075,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   rollback                     return to the previous version (+ the pre-update world)
   rebuild                      rebuild the server (apply overlay)
 
-  backup [create [--tag X] | list | restore <file|latest> | prune]
+  backup [create [--tag X] | list | restore <file|latest> [--overlay] | prune]
   schedule [show | backup <when|off> | restart <when|off>]
 
   mods [list [--extra|--disabled] | search X | add URL|FILE | remove FILE | disable PATTERN | enable PATTERN]
@@ -2262,7 +2276,7 @@ PL_MSG+=(
   ['Server restart']='Restart serwera'
   ["Server console — type a command (without /). 'exit' or Ctrl-D quits. 'stop' stops the server."]="Konsola serwera — wpisz komendę (bez /). 'exit' lub Ctrl-D wychodzi. 'stop' zatrzyma serwer."
   ['Usage: gtnh cmd <server command>']='Użycie: gtnh cmd <komenda serwera>'
-  ['Usage: gtnh backup [create [--tag X] [--prune] | list | restore <file|latest> | prune]']='Użycie: gtnh backup [create [--tag X] [--prune] | list | restore <plik|latest> | prune]'
+  ['Usage: gtnh backup [create [--tag X] [--prune] | list | restore <file|latest> [--overlay] | prune]']='Użycie: gtnh backup [create [--tag X] [--prune] | list | restore <plik|latest> [--overlay] | prune]'
   ['Usage: gtnh mods search <text>']='Użycie: gtnh mods search <tekst>'
   ["Usage: gtnh mods disable <pattern>   (e.g. 'journeymap*' or the exact jar name)"]="Użycie: gtnh mods disable <wzorzec>   (np. 'journeymap*' albo dokładna nazwa jara)"
   ['Already disabled: %s']='Już wyłączony: %s'
@@ -2456,6 +2470,8 @@ PL_MSG+=(
   ['Invalid backup tag: %s (lowercase letters and digits, starting with a letter)']='Nieprawidłowy tag backupu: %s (małe litery i cyfry, na początku litera)'
   ['Not confirmed: %s — no terminal, add -y to confirm.']='Nie potwierdzono: %s — brak terminala, dodaj -y, aby potwierdzić.'
   ['Unknown command: %s']='Nieznane polecenie: %s'
+  ['This backup has no overlay (made before overlay was included).']='Ten backup nie zawiera overlay (powstał, zanim overlay był dołączany).'
+  ['Overlay restored. Previous overlay: %s']='Przywrócono overlay. Poprzedni overlay: %s'
   ['A pattern matches jar file names only, without a directory: %s']='Wzorzec dopasowuje tylko nazwy plików jar, bez katalogu: %s'
   ['%s● crashed, restarting%s (restarts so far: %s; gtnh logs)']='%s● padł, restartuje się%s (restartów dotąd: %s; gtnh logs)'
   ['%s is not in the pack (created by a mod or by you).']='%s nie ma w paczce (utworzył go mod albo Ty).'

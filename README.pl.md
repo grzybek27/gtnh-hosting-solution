@@ -17,7 +17,7 @@ Skrypty są zbudowane na silniku [community-scripts](https://github.com/communit
 Skrypt tworzy nieuprzywilejowany kontener Debian 13, pobiera najnowszą stabilną paczkę serwerową GTNH (wariant Java 17+), instaluje Eclipse Temurin (najnowsze LTS wspierane przez paczkę, dla 2.9.x jest to Java 25), konfiguruje usługi systemd i pyta o akceptację Minecraft EULA. Po akceptacji uruchamia serwer.
 
 - **Domyślne ustawienia:** 4 rdzenie, 12 GB RAM, 40 GB dysku, DHCP, tagi `gaming;minecraft`.
-- **Bez pytań** (np. z automatyzacji): `mode=default var_ctid=130 var_container_storage=STORAGE var_ram=16384 bash ct/gtnh.sh`.
+- **Bez pytań** (np. z automatyzacji): `mode=default var_ctid=130 var_container_storage=STORAGE var_ram=16384 GTNH_ACCEPT_EULA=yes bash ct/gtnh.sh`. Bez terminala i bez `GTNH_ACCEPT_EULA=yes` EULA liczy się jako odrzucona i serwer nie startuje.
 - **Aktualizacja:** wewnątrz kontenera polecenie `update` (standard community-scripts) wywołuje `gtnh self-update`, `gtnh update` i `gtnh java update`.
 
 Po instalacji: `pct enter <CTID>`, a potem `gtnh`, które otwiera menu.
@@ -199,6 +199,12 @@ gtnh self-update    # aktualizacja samego narzędzia
 
 **Kanał beta:** przed wydaniem GTNH publikuje bety i kandydatów na wydanie następnej wersji (np. `2.9.0-beta-2`, `2.9.0-RC-1`). `gtnh update beta` instaluje najnowsze z nich: najnowszy RC, a jeśli go nie ma, najnowszą betę. Gdy nie ma żadnego, instaluje najnowszą wersję stabilną. `gtnh set PACK_CHANNEL beta` sprawia, że `gtnh update` i `gtnh check` stale śledzą bety; `stable` (domyślnie) nigdy ich nie proponuje. Można też podać konkretną: `gtnh update 2.9.0-RC-1`. Wydania testowe mogą mieć błędy. Najpierw powstaje zwykły backup aktualizacji, a `gtnh rollback` przywraca poprzednią wersję razem ze światem.
 
+**Nocna automatyczna aktualizacja (opcjonalna):** `gtnh schedule update '*-*-* 04:00'` (`off` wyłącza). Co noc sprawdza nową paczkę i instaluje ją tylko, gdy spełnione są oba warunki:
+- nowa wersja jest w tej samej linii (2.9.2 → 2.9.3; na kanale beta także 2.9.0-beta-1 → 2.9.0-RC-1). Nowa linia wersji (2.9 → 2.10) migruje świat, więc tylko ją zgłasza i zostawia Tobie;
+- serwer działa.
+
+Gracze dostają zwykłe ostrzeżenia o restarcie. Najpierw powstaje backup aktualizacji. Potem serwer musi zgłosić gotowość w czasie `START_TIMEOUT`. Jeśli tego nie zrobi, aktualizacja jest wycofywana z tego backupu, a serwer startuje na starej wersji. Tej wersji nie próbuje ponownie, dopóki nie zaktualizujesz ręcznie. Błąd pobierania jest po prostu ponawiany następnej nocy. Wyniki: `journalctl -u gtnh-update`. Zaplanowane backupy i restarty czekają na trwającą aktualizację.
+
 **Downgrade jest zablokowany**, gdy istnieje świat: świat zapisany przez nowszą paczkę zwykle nie wczyta się w starszej (mapy ID bloków i przedmiotów), a FML potrafi uznać go za „utterly corrupted”. Użyj `gtnh rollback`, który przywraca świat sprzed aktualizacji. Blokadę omija `--force`, ale panel WWW nigdy go nie przekaże.
 
 ### Próba aktualizacji na klonie
@@ -240,6 +246,7 @@ gtnh backup list
 gtnh backup restore latest    # albo nazwa pliku; obecny stan trafia do server.pre-restore-*
 gtnh schedule backup '*-*-* 05:00'    # codziennie o 5:00, trzyma 14 ostatnich (domyślnie wyłączone; instalator: GTNH_BACKUP_TIMER=yes)
 gtnh schedule restart '*-*-* 04:30'   # opcjonalny codzienny restart z ostrzeżeniem
+gtnh schedule update '*-*-* 04:00'    # opcjonalna nocna aktualizacja GTNH z automatycznym wycofaniem (zob. Aktualizacje)
 ```
 
 Backup pomija mody i biblioteki, bo odtwarza się je z paczki i overlay. Dzięki temu jest mały i szybki. Działa z niskim priorytetem CPU/IO, żeby nie zabierać zasobów serwerowi.

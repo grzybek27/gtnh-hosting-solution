@@ -6,6 +6,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ### Added
 - GTNH beta channel: `gtnh update beta`, or `PACK_CHANNEL=beta` to follow betas and release candidates of the next version; explicit pre-release versions are found under `ServerPacks/betas/`.
+- Nightly automatic GTNH update (`gtnh schedule update`), opt-in: same version line only, rolls back to the pre-update backup if the new version does not start.
+- Panel: release channel setting (Configuration → Server → GTNH updates); client packs for betas and RCs.
 
 ### Security
 - Root never follows symlinks or runs code from the group-writable trees (`overlay/`, `server/`, `state/`); files there are written atomically through private temp files.
@@ -18,6 +20,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 ### Fixed
 - `gtnh java use N` no longer saves a Java version that failed to install; `gtnh prop get` of a missing key exits with an error.
 - Panel: shows a crashed server that systemd is restarting; a job cut off by a panel restart is reported as interrupted instead of vanishing; API errors follow the panel language; the public client-pack download no longer carries the private token; one Cache-Control header.
+- Installer: the summary no longer says the server is starting when the EULA was declined; `pct exec` hints use the full path; a warning when there is no terminal to ask about the EULA; `bash -c "$(curl …)"` never picks up local files from the current directory.
+- Backups are created 0640 (readable by the panel, not writable by group `gtnh`); `gtnh doctor` says how to fix a small heap.
 
 ## [1.0.0-rc.1] - 2026-12-21
 

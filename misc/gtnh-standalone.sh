@@ -15,7 +15,9 @@
 # =============================================================================
 set -Eeuo pipefail
 COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main}"
-SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd || true)"
+# Local checkout only when run as a file (not via bash -c "$(curl …)").
+SRC_DIR=""
+if [[ -f ${BASH_SOURCE[0]:-} ]]; then SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"; fi
 
 YW=$'\e[33m' GN=$'\e[32m' RD=$'\e[31m' BD=$'\e[1m' CL=$'\e[0m'
 msg_info() { printf ' %s⏳%s  %s\n' "$YW" "$CL" "$*"; }
@@ -117,7 +119,18 @@ CTID_CREATED=""
 IP=$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')
 echo
 msg_ok "GTNH installed in container $CTID"
-[[ ${GTNH_START:-yes} == yes ]] && echo "   The server is starting now; the first start takes 2–5 minutes (watch: pct exec $CTID -- gtnh logs -f)."
+G=/opt/gtnh/bin/gtnh   # pct exec has no /usr/local/bin in PATH
+case $(pct exec "$CTID" -- systemctl is-active gtnh 2>/dev/null || true) in
+  active|activating)
+    echo "   The server is starting now; the first start takes 2–5 minutes (watch: pct exec $CTID -- $G logs -f)." ;;
+  *)
+    if pct exec "$CTID" -- grep -qs '^eula=true' /opt/gtnh/server/eula.txt; then
+      echo "   The server is not started. Start it with: pct exec $CTID -- $G start"
+    else
+      echo "   ${YW}The Minecraft EULA is not accepted, so the server is not started.${CL}"
+      echo "   Accept it and start: pct exec $CTID -- $G eula accept && pct exec $CTID -- $G start"
+    fi ;;
+esac
 echo "   Game:      ${IP:-<ip>}:${GTNH_SERVER_PORT:-25565}"
 echo "   Panel:     http://${IP:-<ip>}:8080   (login: pct exec $CTID -- cat /root/gtnh-web.creds)"
 echo "   Manage:    pct enter $CTID   →   gtnh"

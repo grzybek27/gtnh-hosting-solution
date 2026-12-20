@@ -74,6 +74,7 @@ case ${GTNH_ACCEPT_EULA:-} in
   no) prompt=n ;;
   *)
     echo -e "${TAB3}Minecraft EULA: https://aka.ms/MinecraftEULA"
+    [[ -t 0 ]] || msg_warn "No terminal to ask about the EULA: for an unattended install set GTNH_ACCEPT_EULA=yes"
     read -r -p "${TAB3}Do you accept the Minecraft EULA? <y/N> " prompt || prompt="n" ;;
 esac
 if [[ "${prompt,,}" =~ ^(y|yes)$ ]]; then

@@ -846,7 +846,7 @@ backup_create() {
     --use-compress-program="zstd -T0 -$lvl -q" -cf "$f.part" . "${ov[@]}" || rc=$?
   if (( was )); then send_cmd "save-on"; trap - EXIT; fi
   (( rc <= 1 )) || { rm -f "$f.part"; die "$(_t 'tar failed (%s).' "$rc")"; }
-  mv "$f.part" "$f"
+  chmod 0640 "$f.part"; mv "$f.part" "$f"   # group gtnh (panel) may read, not modify
   ok "$(_t 'Backup ready: %s' "$(du -h --apparent-size "$f" | cut -f1)")"
   if [[ -n $BACKUP_HOOK ]]; then
     info "$(_t 'Running the backup hook (BACKUP_HOOK)…')"
@@ -1632,7 +1632,7 @@ cmd_doctor() {
   _t 'Diagnostics:'; echo
   [[ -x $(java_home)/bin/java ]] && ok "Java $(java_for_version): $(cat "$(java_home)/.release_name" 2>/dev/null)" || warn "$(_t 'Java is missing (gtnh java update)')"
   (( heap + 1536 <= t )) && ok "$(_t 'Memory: heap %s MB / CT %s MB' "$heap" "$t")" || warn "$(_t 'Heap %s MB leaves too little RAM for the system (CT: %s MB). Add RAM to the container or lower HEAP.' "$heap" "$t")"
-  (( heap >= 6144 )) || warn "$(_t 'GTNH recommends at least 6 GB of heap (you have %s MB).' "$heap")"
+  (( heap >= 6144 )) || warn "$(_t 'GTNH recommends at least 6 GB of heap (you have %s MB): give the container 10 GB of RAM or more, or set HEAP.' "$heap")"
   local cpus; cpus=$(nproc); (( cpus >= 4 )) && ok "$(_t 'CPU: %s cores' "$cpus")" || warn "$(_t 'CPU: %s cores — ≥4 recommended (GC + world threads).' "$cpus")"
   local thp; thp=$(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo "?")
   [[ $thp == *"[never]"* ]] && warn "$(_t 'THP disabled on the host (%s)' "$thp")" || ok "THP: $thp"
@@ -2534,7 +2534,7 @@ PL_MSG+=(
   ['Java is missing (gtnh java update)']='Brak Javy (gtnh java update)'
   ['Memory: heap %s MB / CT %s MB']='Pamięć: heap %s MB / CT %s MB'
   ['Heap %s MB leaves too little RAM for the system (CT: %s MB). Add RAM to the container or lower HEAP.']='Heap %s MB zostawia za mało RAM dla systemu (CT: %s MB). Zwiększ RAM kontenera lub zmniejsz HEAP.'
-  ['GTNH recommends at least 6 GB of heap (you have %s MB).']='GTNH zaleca min. 6 GB heap (masz %s MB).'
+  ['GTNH recommends at least 6 GB of heap (you have %s MB): give the container 10 GB of RAM or more, or set HEAP.']='GTNH zaleca min. 6 GB heap (masz %s MB): daj kontenerowi 10 GB RAM lub więcej albo ustaw HEAP.'
   ['CPU: %s cores']='CPU: liczba rdzeni %s'
   ['CPU: %s cores — ≥4 recommended (GC + world threads).']='CPU: liczba rdzeni %s — zalecane ≥4 (GC + wątki światów).'
   ['THP disabled on the host (%s)']='THP wyłączone na hoście (%s)'

@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHELL_FILES: >-
+    src/gtnh src/gtnh-priv
+    ct/gtnh.sh install/gtnh-install.sh
+    misc/gtnh-standalone.sh misc/gtnh-update-test.sh misc/prepare-publish.sh misc/install-shim.func
+    tools/migrate-discopanel.sh
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: LF line endings only
+        run: |
+          bad=$(git ls-files -z | xargs -0 grep -lI $'\r' || true)
+          if [ -n "$bad" ]; then echo "::error::CRLF line endings in: $bad"; exit 1; fi
+
+      - name: Bash syntax
+        run: for f in $SHELL_FILES; do bash -n "$f" || exit 1; done
+
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          # ct/ and install/ run inside the community-scripts engine, whose
+          # variables ($STD, $APP, color codes…) ShellCheck cannot see.
+          shellcheck -x -S warning src/gtnh src/gtnh-priv misc/gtnh-standalone.sh misc/gtnh-update-test.sh misc/prepare-publish.sh
+          shellcheck -x -S error ct/gtnh.sh install/gtnh-install.sh misc/install-shim.func tools/migrate-discopanel.sh
+
+      - name: Web dashboard files
+        run: |
+          python3 - <<'EOF'
+          import ast, sys
+          src = open("src/gtnh-web", encoding="utf-8").read()
+          ast.parse(src, "src/gtnh-web")
+          html = open("src/gtnh-web.html", encoding="utf-8").read()
+          assert "<html" in html.lower(), "src/gtnh-web.html is not HTML"
+          print("ok")
+          EOF
+
+  test-bash:
+    name: Tests (bash)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bats
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq bats
+      - name: bats
+        run: bats --print-output-on-failure tests/bats
+
+  test-python:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Debian 12 ships 3.11, Debian 13 ships 3.13: the dashboard must run on both.
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile
+        run: python -c "import sys; compile(open('src/gtnh-web', encoding='utf-8').read(), 'src/gtnh-web', 'exec')"
+      - name: unittest
+        run: |
+          if [ -d tests/python ]; then
+            python -m unittest discover -s tests/python -v
+          else
+            echo "::warning::no tests/python yet"
+          fi

@@ -1,0 +1,76 @@
+name: Release
+
+# Push a tag vX.Y.Z (matching GTNH_CLI_VERSION in src/gtnh) to publish a
+# signed release. `gtnh self-update` installs only releases whose SHA256SUMS
+# verifies against the public key compiled into src/gtnh (SIGN_PUBKEY).
+#
+# One-time setup (by the maintainer, on a trusted machine):
+#   minisign -G -W -p gtnh.pub -s gtnh.key     # -W: no password, for CI
+#   - put the contents of gtnh.key into the repository secret MINISIGN_SECRET_KEY
+#   - put the second line of gtnh.pub into SIGN_PUBKEY in src/gtnh
+#   - keep an offline copy of gtnh.key; never commit it
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the CLI version
+        id: ver
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF_NAME#v}
+          cli=$(sed -n 's/^GTNH_CLI_VERSION="\(.*\)"/\1/p' src/gtnh)
+          [ "$tag" = "$cli" ] || { echo "::error::tag v$tag does not match GTNH_CLI_VERSION=$cli in src/gtnh"; exit 1; }
+          grep -q '^SIGN_PUBKEY="RW' src/gtnh || { echo "::error::SIGN_PUBKEY in src/gtnh is not set"; exit 1; }
+          echo "version=$cli" >> "$GITHUB_OUTPUT"
+
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq bats minisign shellcheck
+
+      - name: Lint and test
+        run: |
+          shellcheck -x -S warning src/gtnh src/gtnh-priv misc/gtnh-standalone.sh misc/gtnh-update-test.sh
+          bats tests/bats
+          if [ -d tests/python ]; then python3 -m unittest discover -s tests/python; fi
+
+      - name: Assemble release files
+        run: |
+          set -euo pipefail
+          mkdir dist
+          cp src/gtnh src/gtnh-priv src/gtnh-web src/gtnh-web.html dist/
+          cp ct/gtnh.sh install/gtnh-install.sh misc/gtnh-standalone.sh misc/install-shim.func misc/gtnh-update-test.sh dist/
+          echo "${{ steps.ver.outputs.version }}" > dist/VERSION
+          cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Sign SHA256SUMS
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::secret MINISIGN_SECRET_KEY is not set"; exit 1; }
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/gtnh.key"
+          minisign -S -s "$RUNNER_TEMP/gtnh.key" -m dist/SHA256SUMS \
+            -t "gtnh v${{ steps.ver.outputs.version }} $(date -u +%Y-%m-%dT%H:%MZ)" </dev/null
+          rm -f "$RUNNER_TEMP/gtnh.key"
+          # verify with the key the clients will use
+          pub=$(sed -n 's/^SIGN_PUBKEY="\(.*\)"/\1/p' src/gtnh)
+          minisign -Vm dist/SHA256SUMS -P "$pub"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v=${{ steps.ver.outputs.version }}
+          pre=""; case $v in *-*) pre="--prerelease" ;; esac
+          gh release create "v$v" dist/* --title "gtnh v$v" --generate-notes $pre --verify-tag

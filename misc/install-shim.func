@@ -1,0 +1,61 @@
+# shellcheck shell=bash
+# =============================================================================
+#  Minimal stand-in for community-scripts' lxc/install.func.
+#  Used only by misc/gtnh-standalone.sh when the community-scripts engine
+#  cannot be loaded. Provides exactly the functions install/gtnh-install.sh uses.
+# =============================================================================
+YW=$'\e[33m' GN=$'\e[32m' RD=$'\e[31m' BL=$'\e[36m' CL=$'\e[0m' BGN=$'\e[4;92m'
+TAB3="      "
+STD="silent"
+INSTALL_LOG="/root/.gtnh-install.log"
+
+msg_info()  { printf ' %s⏳%s  %s\n' "$YW" "$CL" "$*"; }
+msg_ok()    { printf ' %s✔%s  %s\n' "$GN" "$CL" "$*"; }
+msg_warn()  { printf ' %s⚠%s  %s\n' "$YW" "$CL" "$*"; }
+msg_error() { printf ' %s✘%s  %s\n' "$RD" "$CL" "$*" >&2; }
+
+# Run quietly, keep output in the log; on failure show its tail.
+silent() {
+  local rc=0
+  "$@" >>"$INSTALL_LOG" 2>&1 || rc=$?
+  if ((rc != 0)); then
+    msg_error "Command failed (exit $rc): $*"
+    tail -n 20 "$INSTALL_LOG" >&2
+  fi
+  return "$rc"
+}
+
+color() { :; }
+verb_ip6() { :; }
+catch_errors() {
+  set -Eeuo pipefail
+  trap 'msg_error "Line $LINENO: $BASH_COMMAND (exit $?) — log: $INSTALL_LOG"' ERR
+}
+setting_up_container() {
+  msg_info "Setting up container OS"
+  export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  msg_ok "Set up container OS"
+}
+network_check() {
+  local i
+  for i in $(seq 1 30); do
+    getent hosts deb.debian.org >/dev/null 2>&1 && { msg_ok "Network reachable"; return 0; }
+    sleep 2
+  done
+  msg_error "No network/DNS in the container"
+  return 1
+}
+update_os() {
+  msg_info "Updating container OS"
+  silent apt-get update
+  silent apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
+  silent apt-get install -y --no-install-recommends curl ca-certificates
+  msg_ok "Updated container OS"
+}
+motd_ssh() { :; }
+customize() { :; }
+cleanup_lxc() {
+  silent apt-get -y autoremove || true
+  silent apt-get -y autoclean || true
+}

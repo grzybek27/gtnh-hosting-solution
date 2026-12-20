@@ -1,0 +1,37 @@
+name: Bug report
+description: Something in the installer, gtnh or the web panel does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems: please report them privately (see SECURITY.md), not here.
+        Problems with GTNH itself (mods, recipes, quests) belong to the GTNH team.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. gtnh update 2.9.3
+        2. …
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `gtnh version`, the GTNH version from `gtnh status`, and `pveversion`.
+    validations:
+      required: true
+  - type: textarea
+    id: bundle
+    attributes:
+      label: Diagnostics
+      description: |
+        Run `gtnh support-bundle --anonymize` inside the container and attach /root/gtnh-support-*.tar.gz.
+        Passwords and tokens are masked automatically, but look through it before uploading.

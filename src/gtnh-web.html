@@ -1,0 +1,1650 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GTNH panel</title>
+<meta name="claude:search" content="Panel administracyjny serwera Minecraft GT New Horizons. Pokazuje stan serwera, TPS, graczy i zużycie zasobów na wykresach, daje konsolę, przeglądarkę i edytor plików, ustawienia serwera, JVM i RCON, mody oraz backupy. Ciemny interfejs z menu po lewej, w stylu paneli do hostingu gier.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#eef2f7,#08111d);--side:light-dark(#ffffff,#0b1726);--card:light-dark(#ffffff,#0f1d30);--card2:light-dark(#f4f7fb,#132540);
+  --line:light-dark(#dde4ee,#1c3150);--ink:light-dark(#10223a,#e6eef8);--dim:light-dark(#5b6b82,#8ea3bf);--faint:light-dark(#8b99ad,#5d7394);
+  --acc:light-dark(#1a8fd0,#4fb3e8);--acc-ink:light-dark(#ffffff,#06121f);--hot:#ff7a1a;
+  --ok:light-dark(#1f8f45,#3fca6b);--warn:light-dark(#b7791f,#e3a72f);--bad:light-dark(#d1342f,#f8605a);
+  --ok-bg:light-dark(#e3f6ea,#0f2e22);--warn-bg:light-dark(#fbf0dc,#33270f);--bad-bg:light-dark(#fde6e5,#3a1618);--acc-bg:light-dark(#e1f1fb,#10304d);
+  --term:light-dark(#0d1a2b,#050b14);--term-ink:#d5e3f3;
+  --r:12px;--mono:"JetBrains Mono",ui-monospace,Consolas,monospace;--head:"Outfit","Inter",system-ui,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:var(--head);font-weight:600;margin:0;line-height:1.15}
+h1{font-size:26px}h2{font-size:17px}h3{font-size:15px}
+a{color:var(--acc)}
+svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font:500 14px Inter,system-ui,sans-serif;cursor:pointer;white-space:nowrap;text-decoration:none}
+button:hover:not(:disabled),.btn:hover{border-color:var(--acc)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.pri{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
+button.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+button.danger{color:var(--bad)}
+button.danger.fill{background:var(--bad);border-color:var(--bad);color:#fff}
+.ghost{background:none;border-color:transparent}
+.ghost:hover:not(:disabled){background:var(--card2);border-color:var(--line)}
+button.icon{padding:0;width:38px}
+button.sm{min-height:32px;padding:0 10px;font-size:13px}
+button.sm.icon{width:32px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input,select,textarea{font:16px Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 11px;min-height:40px;width:100%}
+input[type=checkbox]{width:auto;min-height:0}
+textarea{font:13px/1.5 var(--mono)}
+label.f{display:grid;gap:5px;font-size:13px;color:var(--dim);font-weight:500}
+label.f small{color:var(--faint);font-weight:400}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+.dim{color:var(--dim)}.faint{color:var(--faint)}
+.mono{font-family:var(--mono)}
+[hidden]{display:none!important}
+
+/* layout */
+#app{display:grid;grid-template-columns:248px minmax(0,1fr);height:100%}
+aside{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 14px;gap:18px;overflow-y:auto}
+.brand{display:flex;align-items:center;gap:11px;padding:0 6px}
+.brand b{font:700 19px var(--head);letter-spacing:.01em}
+.brand span{display:block;font-size:12px;color:var(--dim)}
+.srv{background:var(--card2);border:1px solid var(--line);border-radius:var(--r);padding:12px;display:grid;gap:6px}
+.srv .n{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+nav{display:grid;gap:2px}
+nav a{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:9px;color:var(--dim);text-decoration:none;font-weight:500}
+nav a:hover{background:var(--card2);color:var(--ink)}
+nav a.on{background:var(--acc-bg);color:var(--acc)}
+aside .foot{margin-top:auto;display:grid;gap:6px}
+main{overflow-y:auto;height:100%;display:flex;flex-direction:column}
+.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:14px max(2vw,16px);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.top h1{margin-right:auto}
+.page{padding:20px max(2vw,16px) 40px;display:grid;gap:16px;align-content:start;width:100%;max-width:1500px;margin:0 auto}
+.page.fill{flex:1;min-height:0;grid-template-rows:auto minmax(0,1fr) auto}
+#menuBtn{display:none}
+@media(max-width:900px){
+  #app{grid-template-columns:minmax(0,1fr)}
+  aside{position:fixed;inset:0 auto 0 0;width:270px;z-index:30;transform:translateX(-105%);transition:transform .2s}
+  aside.open{transform:none;box-shadow:0 0 0 100vmax rgba(0,0,0,.45)}
+  #menuBtn{display:inline-flex}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* cards */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;display:grid;gap:14px;align-content:start}
+.card>header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.card>header h2{margin-right:auto}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.split{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) 360px}
+@media(max-width:1200px){.split{grid-template-columns:minmax(0,1fr)}}
+
+/* status pill */
+.pill{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:99px;font-size:13px;font-weight:600;background:var(--card2);color:var(--dim)}
+.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.warn{background:var(--warn-bg);color:var(--warn)}.pill.bad{background:var(--bad-bg);color:var(--bad)}
+.pill.ok.live::before{box-shadow:0 0 0 0 currentColor;animation:pulse 2s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 6px transparent}}
+.tag{display:inline-block;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:600;background:var(--card2);color:var(--dim)}
+.tag.acc{background:var(--acc-bg);color:var(--acc)}.tag.ok{background:var(--ok-bg);color:var(--ok)}.tag.warn{background:var(--warn-bg);color:var(--warn)}.tag.bad{background:var(--bad-bg);color:var(--bad)}
+
+/* overview */
+.hero{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+@media(max-width:1100px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.hero{grid-template-columns:minmax(0,1fr)}}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;display:grid;gap:2px}
+.kpi .k{font-size:13px;color:var(--dim);font-weight:500;display:flex;align-items:center;gap:8px}
+.kpi .v{font:600 34px/1.1 var(--head);margin-top:4px;white-space:nowrap}
+.kpi .v small{font-size:17px;color:var(--dim);font-weight:500}
+.kpi .s{font-size:13px;color:var(--dim)}
+.kpi.tps{background:linear-gradient(135deg,var(--acc-bg),var(--card) 70%)}
+.meter{height:6px;border-radius:3px;background:var(--card2);overflow:hidden;margin-top:10px}
+.meter i{display:block;height:100%;border-radius:3px;background:var(--acc)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
+.chart{position:relative}
+.chart svg{display:block;width:100%;height:150px;overflow:visible}
+.chart .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12px;padding:5px 9px;border-radius:7px;white-space:nowrap;transform:translate(-50%,-110%);display:none}
+.chart .now{font:600 22px var(--head)}
+.empty{color:var(--faint);font-size:14px;padding:24px;text-align:center;border:1px dashed var(--line);border-radius:10px}
+dl.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 16px;margin:0;font-size:14px}
+dl.kv dt{color:var(--dim)}
+dl.kv dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.dims{display:grid;gap:8px}
+.dim-row{display:grid;grid-template-columns:minmax(0,1fr) 62px 78px;gap:10px;align-items:center;font-size:14px}
+.dim-row .bar{height:6px;border-radius:3px;background:var(--card2);overflow:hidden;grid-column:1/-1;margin-top:-4px}
+.dim-row .bar i{display:block;height:100%;border-radius:3px}
+.banner{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:13px 16px;border-radius:var(--r);background:var(--warn-bg);color:var(--ink);border:1px solid color-mix(in srgb,var(--warn) 40%,transparent)}
+.banner.info{background:var(--acc-bg);border-color:color-mix(in srgb,var(--acc) 40%,transparent)}
+.banner p{margin:0;flex:1;min-width:220px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;background:var(--card2);font-size:14px;font-weight:500}
+.chip img,.avatar{width:22px;height:22px;border-radius:5px;image-rendering:pixelated;background:var(--line);flex:none}
+
+/* console */
+.term{background:var(--term);color:var(--term-ink);border-radius:var(--r);border:1px solid var(--line);font:13px/1.55 var(--mono);padding:14px 16px;overflow:auto;min-height:320px;height:100%}
+.term div{white-space:pre-wrap;word-break:break-word}
+.term .w{color:#f2c14e}.term .e{color:#ff7b72}.term .c{color:#7ee0ff}.term .me{color:#8ce99a}.term .out{color:#c8d6e8;opacity:.9;padding-left:14px;border-left:2px solid #2b4b70}.term .t{color:#5d7394}
+.cmdline{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:8px 8px 8px 14px}
+.cmdline span{font:600 15px var(--mono);color:var(--acc)}
+.cmdline input{border:0;background:none;font-family:var(--mono);padding-left:0}
+.cmdline input:focus{outline:none}
+
+/* tables */
+.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-weight:500;color:var(--dim);font-size:13px;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--card2)}
+td.r,th.r{text-align:right}
+td.act{text-align:right;white-space:nowrap}
+td.act button{margin-left:4px}
+.fname{display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:500}
+.fname svg{color:var(--faint)}
+.fname.d svg{color:var(--acc)}
+.crumbs{display:flex;align-items:center;gap:2px;flex-wrap:wrap;font-weight:500}
+.crumbs button{min-height:30px;padding:0 8px;background:none;border-color:transparent}
+.crumbs button:hover{background:var(--card2)}
+.drop{outline:2px dashed var(--acc);outline-offset:-6px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--dim)}.stack td:empty{display:none}.stack td.act{text-align:start}}
+
+/* tabs, forms */
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);overflow-x:auto}
+.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--dim);min-height:42px}
+.tabs button.on{color:var(--acc);border-bottom-color:var(--acc)}
+.form{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:14px 18px;align-items:end}
+.kpi .v.sm{font-size:22px;white-space:normal}
+.sw{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);font-size:14px;cursor:pointer;min-height:40px}
+.sets{display:grid}
+.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,360px);gap:8px 28px;align-items:center;padding:15px 0;border-top:1px solid var(--line)}
+.set:first-child{border-top:0;padding-top:4px}
+.set>.l b{display:block;font-weight:600;font-size:15px}
+.set>.l small{display:block;color:var(--dim);font-size:13px;margin-top:2px}
+.set>.c{display:flex;justify-content:flex-end;gap:8px;align-items:center}
+.set.changed>.l b::after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--hot);margin-left:8px;vertical-align:middle}
+.set.changed input:not(.tg),.set.changed select{border-color:var(--hot)}
+@media(max-width:700px){.set{grid-template-columns:minmax(0,1fr)}.set>.c{justify-content:flex-start}}
+.card>.desc{margin:-6px 0 0;color:var(--dim);font-size:14px}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}
+.mode{border:1px solid var(--line);border-radius:12px;padding:14px 16px;cursor:pointer;display:grid;gap:4px;background:var(--bg);text-align:left;white-space:normal;min-height:0;align-content:start;justify-content:stretch}
+.mode b{font-size:15px}.mode span{color:var(--dim);font-size:13px;font-weight:400}
+.mode.on{border-color:var(--acc);background:var(--acc-bg)}
+.mode.on b{color:var(--acc)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:32px;background:none;padding:0 12px;font-size:13px}
+.seg button.on{background:var(--acc-bg);color:var(--acc)}
+.pick{max-height:340px;overflow:auto;display:grid;gap:2px}
+.pick button{justify-content:flex-start;background:none;border-color:transparent;font:13px var(--mono);white-space:normal;text-align:left}
+.pick button:hover{background:var(--card2)}
+.modal>div.wide{width:min(640px,100%)}
+input.tg{appearance:none;width:38px;height:22px;min-height:0;padding:0;border:0;border-radius:99px;background:var(--line);position:relative;cursor:pointer;flex:none;transition:background .15s}
+input.tg::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
+input.tg:checked{background:var(--acc)}
+input.tg:checked::after{left:19px}
+.sw input{appearance:none;width:38px;height:22px;border-radius:99px;background:var(--line);position:relative;cursor:pointer;flex:none;transition:background .15s}
+.sw input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
+.sw input:checked{background:var(--acc)}
+.sw input:checked::after{left:19px}
+.changed input,.changed select,.changed.sw{border-color:var(--hot)}
+.savebar{position:sticky;bottom:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--hot);border-radius:var(--r);padding:10px 12px 10px 16px;box-shadow:0 8px 30px rgba(0,0,0,.3)}
+.savebar p{margin:0;flex:1}
+pre.code{margin:0;background:var(--term);color:var(--term-ink);border-radius:10px;padding:12px 14px;font:12.5px/1.55 var(--mono);white-space:pre-wrap;word-break:break-all;overflow:auto;max-height:420px}
+
+/* overlays */
+#login{min-height:100%;display:grid;place-items:center;padding:24px;background:radial-gradient(1200px 600px at 20% 0%,var(--acc-bg),transparent),var(--bg)}
+#login form{width:min(380px,100%);display:grid;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:30px}
+#login h1{font-size:24px}
+#login{align-content:center;gap:16px}
+#clientDl{width:min(380px,100%);display:grid;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 24px}
+.modal{position:fixed;inset:0;background:rgba(3,8,15,.6);display:grid;place-items:center;z-index:50;padding:16px}
+.modal>div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;width:min(460px,100%);display:grid;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.modal p{margin:0;color:var(--dim);white-space:pre-wrap}
+#editor{position:fixed;inset:0;z-index:40;background:var(--bg);display:grid;grid-template-rows:auto auto minmax(0,1fr)}
+#editor .bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--side)}
+#editor .bar b{font-family:var(--mono);font-size:14px;margin-right:auto;overflow-wrap:anywhere}
+#edHost{min-height:0;position:relative}
+#edHost textarea,#edHost .CodeMirror{position:absolute;inset:0;height:100%;width:100%;border:0;border-radius:0;font:13.5px/1.6 var(--mono);background:var(--term);color:var(--term-ink)}
+.CodeMirror-gutters{background:var(--term)!important;border-right:1px solid #1c3150!important}
+.CodeMirror-linenumber{color:#4c6283!important}
+.CodeMirror-cursor{border-left-color:#fff!important}
+.CodeMirror-selected,.CodeMirror-focused .CodeMirror-selected{background:#21416b!important}
+.cm-comment{color:#6f86a6!important}.cm-def,.cm-property{color:#7ee0ff!important}.cm-string{color:#a5e8a0!important}.cm-number,.cm-atom{color:#ffb070!important}.cm-keyword{color:#ff9bd2!important}.cm-variable-2,.cm-variable{color:#d5e3f3!important}
+#toasts{position:fixed;right:16px;bottom:16px;display:grid;gap:8px;z-index:60;width:min(380px,calc(100% - 32px))}
+.toast{background:var(--ink);color:var(--bg);padding:11px 14px;border-radius:10px;font-size:14px;white-space:pre-wrap;box-shadow:0 8px 24px rgba(0,0,0,.3);max-height:240px;overflow:auto}
+.toast.bad{background:var(--bad);color:#fff}
+#dock{position:fixed;left:calc(248px + 16px);bottom:16px;z-index:35;width:min(560px,calc(100% - 280px));background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.35);overflow:hidden}
+@media(max-width:900px){#dock{left:16px;width:calc(100% - 32px)}}
+#dock header{display:flex;align-items:center;gap:10px;padding:10px 12px 10px 16px;cursor:pointer}
+#dock header b{margin-right:auto}
+#dock pre{margin:0;border-radius:0;max-height:260px}
+.spin{width:16px;height:16px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:sp 0.8s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:none!important}
+.who{display:flex;align-items:center;gap:10px;padding:8px 6px;border-top:1px solid var(--line)}
+.who b{display:block;font-size:14px}.who span{font-size:12px;color:var(--faint)}
+.role{font-size:11.5px;padding:2px 8px;border-radius:99px;background:var(--line);color:var(--dim);font-weight:600}
+.role.admin{background:color-mix(in srgb,var(--hot) 20%,transparent);color:var(--hot)}
+.role.operator{background:color-mix(in srgb,var(--acc) 20%,transparent);color:var(--acc)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></symbol>
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+  <symbol id="i-rot" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></symbol>
+  <symbol id="i-rename" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.8z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></symbol>
+  <symbol id="i-logo" viewBox="0 0 32 32"><path d="M16 2 28.1 9v14L16 30 3.9 23V9Z" fill="var(--acc)" stroke="none"/><path d="M16 9.5 21.6 12.75v6.5L16 22.5l-5.6-3.25v-6.5Z" fill="var(--side)" stroke="none"/><circle cx="16" cy="16" r="2.4" fill="var(--hot)" stroke="none"/></symbol>
+</svg>
+
+<div id="login" hidden>
+  <form id="loginForm">
+    <div class="row" style="justify-content:space-between"><svg class="i" style="width:44px;height:44px"><use href="#i-logo"/></svg><div class="seg" data-lang></div></div>
+    <div><h1>GT New Horizons</h1><p class="dim" style="margin:6px 0 0">Zaloguj się do panelu serwera.</p></div>
+    <label class="f">Login<input id="loginUser" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+    <label class="f">Hasło<input id="loginPw" type="password" autocomplete="current-password" required></label>
+    <p id="loginErr" style="margin:0;color:var(--bad)" hidden></p>
+    <button class="pri" style="min-height:44px">Zaloguj</button>
+    <p class="faint" style="margin:0;font-size:13px" data-t="Pierwsze dane logowania są w &lt;span class=&quot;mono&quot;&gt;/root/gtnh-web.creds&lt;/span&gt; w kontenerze."></p>
+  </form>
+  <div id="clientDl" hidden></div>
+</div>
+
+<div id="app" hidden>
+  <aside id="side">
+    <div class="brand"><svg class="i" style="width:34px;height:34px"><use href="#i-logo"/></svg><div><b>GTNH</b><span>panel serwera</span></div></div>
+    <div class="srv">
+      <div class="n" id="sMotd">GT New Horizons</div>
+      <div class="row" style="justify-content:space-between"><span id="sPill" class="pill">…</span><span class="faint mono" id="sVer"></span></div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="foot">
+      <div class="row" style="justify-content:space-between;padding:0 6px"><span class="faint" style="font-size:13px">Język</span><div class="seg" data-lang></div></div>
+      <div class="who"><div class="grow"><b id="whoName"></b><span id="whoRole" class="role"></span></div><button class="icon ghost sm" id="myPw" title="Zmień hasło"><svg class="i"><use href="#i-shield"/></svg></button></div>
+      <button class="ghost" id="logout" style="justify-content:flex-start"><svg class="i"><use href="#i-out"/></svg>Wyloguj</button>
+    </div>
+  </aside>
+  <main id="main">
+    <div class="top">
+      <button class="icon ghost" id="menuBtn" aria-label="Menu"><svg class="i"><use href="#i-menu"/></svg></button>
+      <h1 id="pageTitle"></h1>
+      <button class="ghost sm" id="addrBtn" title="Kopiuj adres"><svg class="i"><use href="#i-copy"/></svg><span id="addr" class="mono"></span></button>
+      <div class="row" data-min="operator">
+        <button class="ok" data-act="start"><svg class="i"><use href="#i-play"/></svg>Start</button>
+        <button data-act="restart"><svg class="i"><use href="#i-rot"/></svg>Restart</button>
+        <button class="danger" data-act="stop"><svg class="i"><use href="#i-stop"/></svg>Stop</button>
+      </div>
+    </div>
+
+    <section class="page" id="p-overview">
+      <div id="ovBanner"></div>
+      <div class="hero">
+        <div class="kpi tps"><div class="k">TPS</div><div class="v" id="kTps">—</div><div class="s" id="kTpsS">&nbsp;</div><div class="meter"><i id="kTpsM" style="width:0"></i></div></div>
+        <div class="kpi"><div class="k">Gracze</div><div class="v" id="kPl">—</div><div class="s" id="kPlS">&nbsp;</div><div class="meter"><i id="kPlM" style="width:0"></i></div></div>
+        <div class="kpi"><div class="k">CPU serwera</div><div class="v" id="kCpu">—</div><div class="s" id="kCpuS">&nbsp;</div><div class="meter"><i id="kCpuM" style="width:0"></i></div></div>
+        <div class="kpi"><div class="k">Pamięć Javy</div><div class="v" id="kRam">—</div><div class="s" id="kRamS">&nbsp;</div><div class="meter"><i id="kRamM" style="width:0"></i></div></div>
+      </div>
+      <div class="split">
+        <div class="card">
+          <header><h2>Wydajność</h2><div class="tabs" id="rangeTabs" style="border:0"><button data-r="900">15 min</button><button data-r="3600" class="on">1 h</button></div></header>
+          <div class="charts" id="charts"></div>
+        </div>
+        <div class="grid" style="align-content:start">
+          <div class="card"><header><h2>Wymiary</h2><span class="faint" style="font-size:13px">od najwolniejszego</span></header><div class="dims" id="dims"></div></div>
+          <div class="card"><header><h2>Gracze online</h2><a href="#players" style="font-size:14px">Zarządzaj</a></header><div class="chips" id="ovPlayers"></div></div>
+        </div>
+      </div>
+      <div class="grid g3">
+        <div class="card"><h2>Serwer</h2><dl class="kv" id="infoSrv"></dl></div>
+        <div class="card"><h2>Kontener</h2><dl class="kv" id="infoCt"></dl></div>
+        <div class="card"><h2>Backupy</h2><dl class="kv" id="infoBk"></dl><div class="row"><button class="sm" data-act="backup" data-min="operator"><svg class="i"><use href="#i-archive"/></svg>Backup teraz</button><a class="btn sm" href="#backups" style="min-height:32px">Wszystkie</a></div></div>
+      </div>
+    </section>
+
+    <section class="page fill" id="p-console" hidden>
+      <div class="row">
+        <div class="grow" style="max-width:420px"><input id="logFilter" placeholder="Filtruj log…" autocomplete="off"></div>
+        <select id="logLevel" style="width:auto"><option value="">Wszystko</option><option value="w">Ostrzeżenia i błędy</option><option value="e">Tylko błędy</option><option value="c">Czat</option></select>
+        <label class="sw" style="min-height:40px"><span>Przewijaj</span><input type="checkbox" id="logFollow" checked></label>
+        <button class="icon" id="logClear" title="Wyczyść widok"><svg class="i"><use href="#i-x"/></svg></button>
+        <a class="btn icon" href="/api/logfile" title="Pobierz latest.log"><svg class="i"><use href="#i-down"/></svg></a>
+      </div>
+      <div class="term" id="term"></div>
+      <div class="grid" style="gap:10px">
+        <form class="cmdline" id="cmdForm" data-min="operator"><span>&gt;</span><input id="cmdIn" placeholder="Komenda serwera, np. say Cześć (↑ historia)" autocomplete="off" spellcheck="false"><button class="pri">Wyślij</button></form>
+        <div class="row" data-min="operator"><span class="faint" style="font-size:13px">Szybkie:</span><span class="chips" id="quick"></span><span class="grow"></span><span class="faint" id="cmdVia" style="font-size:13px"></span></div>
+      </div>
+    </section>
+
+    <section class="page" id="p-files" hidden>
+      <div class="card" id="fCard">
+        <header>
+          <div class="crumbs grow" id="crumbs"></div>
+          <div class="row">
+            <input id="fFilter" placeholder="Szukaj w katalogu" style="width:180px;min-height:36px">
+            <button class="sm" id="fNewDir"><svg class="i"><use href="#i-folder"/></svg>Folder</button>
+            <button class="sm" id="fNewFile"><svg class="i"><use href="#i-plus"/></svg>Plik</button>
+            <button class="sm pri" id="fUpBtn"><svg class="i"><use href="#i-up"/></svg>Wyślij</button>
+            <input type="file" id="fUp" multiple hidden>
+            <button class="sm icon" id="fRefresh" title="Odśwież"><svg class="i"><use href="#i-rot"/></svg></button>
+          </div>
+        </header>
+        <div class="chips" id="fShort"></div>
+        <div id="fHint"></div>
+        <div class="tw"><table class="stack"><thead><tr><th>Nazwa</th><th class="r">Rozmiar</th><th>Zmieniony</th><th class="r">Akcje</th></tr></thead><tbody id="fList"></tbody></table></div>
+        <p class="faint" style="margin:0;font-size:13px">Przeciągnij pliki na tę kartę, żeby wysłać je do bieżącego katalogu.</p>
+      </div>
+    </section>
+
+    <section class="page" id="p-players" hidden>
+      <div id="plBanner"></div>
+      <div class="grid g2">
+        <div class="card"><header><h2>Online</h2><span class="tag acc" id="plCount">0</span></header><div class="tw"><table><tbody id="plOnline"></tbody></table></div></div>
+        <div class="card"><header><h2>Whitelista</h2><label class="sw" style="min-height:34px"><span>Włączona</span><input type="checkbox" id="wlOn"></label></header>
+          <form class="row" id="wlForm" data-min="operator"><input id="wlNick" placeholder="Nick gracza" maxlength="16" class="grow" style="width:auto"><button class="pri">Dodaj</button></form>
+          <div class="tw" style="max-height:520px;overflow:auto"><table><tbody id="wlList"></tbody></table></div></div>
+      </div>
+    </section>
+
+    <section class="page" id="p-config" hidden>
+      <div class="tabs" id="cfgTabs"><button data-tab="srv" class="on">Serwer</button><button data-tab="jvm">Java i JVM</button><button data-tab="rcon">RCON</button><button data-tab="panel">Panel</button></div>
+      <div id="cfgBody" class="grid"></div>
+      <div class="savebar" id="saveBar" hidden><p><b id="saveN"></b> <span class="dim" id="saveHint"></span></p><button class="ghost" id="saveUndo">Cofnij</button><button class="pri" id="saveDo"><svg class="i"><use href="#i-save"/></svg>Zapisz</button></div>
+    </section>
+
+    <section class="page" id="p-mods" hidden>
+      <div id="modBanner"></div>
+      <div class="tabs" id="modTabs"><button data-tab="pack" class="on">Mody z paczki</button><button data-tab="extra">Mody serwera</button><button data-tab="cfg" data-min="admin">Configi manualne</button></div>
+      <div id="modBody" class="grid"></div>
+    </section>
+
+    <section class="page" id="p-client" hidden>
+      <div id="clientBody" class="grid"></div>
+    </section>
+
+    <section class="page" id="p-backups" hidden>
+      <div id="bkBanner"></div>
+      <div class="hero" id="bkKpi"></div>
+      <div class="card"><header><h2>Backupy świata</h2><span class="faint" style="font-size:13px" id="bkFolder"></span><button class="pri" data-act="backup" data-min="operator"><svg class="i"><use href="#i-archive"/></svg>Backup teraz</button></header>
+        <div class="tw"><table class="stack"><thead><tr><th>Data</th><th>Plik</th><th class="r">Rozmiar</th><th class="r">Akcje</th></tr></thead><tbody id="bkList"></tbody></table></div></div>
+      <div class="grid" data-min="admin">
+        <div class="card" id="suCard"></div>
+        <div class="card" id="rsCard"></div>
+      </div>
+      <div class="card"><header><h2>Pełne kopie serwera</h2><button class="sm" data-act="gtnh-backup" data-min="admin">Pełna kopia teraz</button></header>
+        <p class="desc" data-t="Całe &lt;span class=&quot;mono&quot;&gt;server/&lt;/span&gt; (świat, configi, gracze). gtnh robi je automatycznie przed każdą aktualizacją GTNH, żeby można było wrócić do poprzedniej wersji."></p>
+        <div class="tw"><table class="stack"><thead><tr><th>Data</th><th>Wersja</th><th>Typ</th><th class="r">Rozmiar</th><th class="r">Akcje</th></tr></thead><tbody id="gbList"></tbody></table></div></div>
+    </section>
+
+    <section class="page" id="p-users" hidden>
+      <div class="card"><header><h2>Konta</h2><button class="pri" id="uAdd"><svg class="i"><use href="#i-plus"/></svg>Dodaj konto</button></header>
+        <p class="desc" data-t="&lt;b&gt;Podgląd&lt;/b&gt; widzi stan, wykresy, konsolę i listy. &lt;b&gt;Operator&lt;/b&gt; dodatkowo wysyła komendy, uruchamia i zatrzymuje serwer, zarządza graczami i robi backupy. &lt;b&gt;Administrator&lt;/b&gt; ma pełny dostęp: pliki, konfiguracja, mody, aktualizacje, przywracanie i konta."></p>
+        <div class="tw"><table class="stack"><thead><tr><th>Login</th><th>Rola</th><th>Stan</th><th>Hasło zmienione</th><th class="r">Akcje</th></tr></thead><tbody id="uList"></tbody></table></div></div>
+      <div class="card"><header><h2>Dziennik zdarzeń</h2><span class="faint" style="font-size:13px">Ostatnie 500 operacji od startu panelu; pełna historia w journalu (journalctl -u gtnh-web).</span><button class="sm icon" id="auRefresh" title="Odśwież"><svg class="i"><use href="#i-rot"/></svg></button></header>
+        <div class="tw" style="max-height:560px;overflow:auto"><table class="stack"><thead><tr><th>Czas</th><th>Kto</th><th>IP</th><th>Operacja</th><th>Szczegóły</th><th>Wynik</th></tr></thead><tbody id="auList"></tbody></table></div></div>
+    </section>
+
+    <section class="page" id="p-system" hidden>
+      <div class="grid g3">
+        <div class="card"><h2>Aktualizacje</h2><p class="desc">Aktualizacja robi pełną kopię, ostrzega graczy i składa serwer z Twoimi manualnymi modami i configami.</p>
+          <div class="row"><button data-act="check"><svg class="i"><use href="#i-search"/></svg>Sprawdź</button><button class="pri" id="updBtn"><svg class="i"><use href="#i-down"/></svg>Aktualizuj GTNH</button></div>
+          <div class="row"><button data-act="java-update">Aktualizuj Javę</button><button data-act="self-update">Aktualizuj gtnh i panel</button></div></div>
+        <div class="card"><h2>Konserwacja</h2><p class="desc">Przebudowa składa serwer od nowa z paczki i Twoich manualnych modów i configów. Działający serwer zostanie zrestartowany.</p>
+          <div class="row"><button data-act="rebuild" class="pri"><svg class="i"><use href="#i-rot"/></svg>Przebuduj serwer</button><button data-act="doctor">Diagnostyka</button></div>
+          <div class="row"><button data-act="cleanup">Sprzątanie</button></div></div>
+        <div class="card"><h2>Natychmiast</h2><p class="desc">Bez odliczania dla graczy. Używaj, gdy nikt nie gra albo serwer nie odpowiada.</p>
+          <div class="row"><button data-act="restart-now"><svg class="i"><use href="#i-rot"/></svg>Restart teraz</button><button class="danger" data-act="stop-now"><svg class="i"><use href="#i-stop"/></svg>Stop teraz</button></div></div>
+      </div>
+      <div class="card"><header><h2 id="sysJobT">Ostatnia operacja</h2><span id="sysJobS"></span></header><pre class="code" id="sysJob" style="max-height:520px">Brak operacji w tej sesji panelu.</pre></div>
+    </section>
+  </main>
+</div>
+
+<div id="dock" hidden><header id="dockH"><span id="dockSpin" class="spin"></span><b id="dockT"></b><span class="dim" id="dockS" style="font-size:13px"></span><button class="sm icon ghost" id="dockX" title="Zamknij"><svg class="i"><use href="#i-x"/></svg></button></header><pre class="code" id="dockOut" hidden></pre></div>
+<div id="editor" hidden>
+  <div class="bar"><b id="edPath"></b><span id="edTag"></span><button id="edManual" hidden><svg class="i"><use href="#i-shield"/></svg>Zapisz jako manualny</button><button class="pri" id="edSave"><svg class="i"><use href="#i-save"/></svg>Zapisz <span class="faint" style="font-size:12px">Ctrl+S</span></button><button class="icon" id="edClose" title="Zamknij"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <div id="edNote"></div>
+  <div id="edHost"></div>
+</div>
+<div id="modal" class="modal" hidden><div id="mBox"><h2 id="mT"></h2><p id="mP"></p><input id="mIn" hidden><div id="mExtra"></div><div class="row" style="justify-content:flex-end"><button class="ghost" id="mNo">Anuluj</button><button class="pri" id="mOk">OK</button></div></div></div>
+<div id="toasts"></div>
+
+<script>
+{
+/* ================= i18n ================= */
+const EN = {
+"Zaloguj się do panelu serwera.": "Sign in to the server panel.", "Hasło": "Password", "Zaloguj": "Sign in",
+"Hasło pokazuje polecenie <span class=\"mono\">gtnh web</span> w kontenerze.": "Run <span class=\"mono\">gtnh web</span> in the container to see the password.",
+"panel serwera": "server panel", "Język": "Language", "Wyloguj": "Sign out", "Kopiuj adres": "Copy address",
+"Przegląd": "Overview", "Konsola": "Console", "Pliki": "Files", "Gracze": "Players", "Konfiguracja": "Configuration", "Mody i configi": "Mods & configs", "Backupy": "Backups", "System": "System",
+"CPU serwera": "Server CPU", "Pamięć Javy": "Java memory", "Wydajność": "Performance", "Wymiary": "Dimensions", "od najwolniejszego": "slowest first",
+"Gracze online": "Players online", "Zarządzaj": "Manage", "Serwer": "Server", "Kontener": "Container", "Backup teraz": "Back up now", "Wszystkie": "All",
+"Filtruj log…": "Filter log…", "Wszystko": "Everything", "Ostrzeżenia i błędy": "Warnings and errors", "Tylko błędy": "Errors only", "Czat": "Chat", "Przewijaj": "Follow",
+"Wyczyść widok": "Clear view", "Pobierz latest.log": "Download latest.log", "Komenda serwera, np. say Cześć (↑ historia)": "Server command, e.g. say Hello (↑ history)",
+"Wyślij": "Send", "Szybkie:": "Quick:", "Szukaj w katalogu": "Search this folder", "Folder": "Folder", "Plik": "File", "Odśwież": "Refresh",
+"Nazwa": "Name", "Rozmiar": "Size", "Zmieniony": "Modified", "Akcje": "Actions", "Przeciągnij pliki na tę kartę, żeby wysłać je do bieżącego katalogu.": "Drop files on this card to upload them to the current folder.",
+"Online": "Online", "Whitelista": "Whitelist", "Włączona": "Enabled", "Nick gracza": "Player name", "Dodaj": "Add",
+"Java i JVM": "Java & JVM", "RCON": "RCON", "Panel": "Panel", "Cofnij": "Undo", "Zapisz": "Save",
+"Mody serwera": "Server mods", "Mody klienta": "Client mods", "Czy trafiają też do graczy, ustawisz w zakładce Mody klienta.": "Whether players get them too is set on the Client mods tab.", "Mody (.jar)": "Mods (.jar)", "Resource packi (.zip)": "Resource packs (.zip)", "Shadery (.zip)": "Shaders (.zip)", "Configi": "Configs", "<b>Serwer ma GTNH {0}, a instancja {1}.</b> Zbuduj ją ponownie, żeby gracze dostali nową wersję przy następnym starcie gry.": "<b>The server runs GTNH {0}, the instance {1}.</b> Rebuild it so players get the new version on their next game launch.", "<b>Zmiany czekają na zbudowanie.</b> Gracze dostaną je przy następnym starcie gry.": "<b>Changes are waiting for a build.</b> Players get them on their next game launch.", "Zbuduj teraz": "Build now", "Zbuduj ponownie": "Rebuild", "Zbuduj instancję": "Build instance", "Pobierz zip": "Download zip", "Instancja nie jest jeszcze zbudowana. Pierwsza budowa pobierze klienta GTNH {0} (ok. 700 MB) i potrwa kilka minut.": "The instance has not been built yet. The first build downloads the GTNH {0} client (about 700 MB) and takes a few minutes.", "Link do importu": "Import link", "Kopiuj": "Copy", "Prism Launcher → Dodaj instancję → Importuj → wklej link.": "Prism Launcher → Add Instance → Import → paste the link.", "Wersja GTNH": "GTNH version", "Zbudowana": "Built", "Synchronizowane pliki": "Synced files", "{0} plików · {1}": "{0} files · {1}", "Instancja startowa z": "Bootstrap instance from", "Gracze, którzy zaimportowali instancję wcześniej, muszą zaimportować ją ponownie.": "Players who imported the instance before this must import it again.", "Podmienione mody z paczki": "Replaced pack mods", "Instancja Prism": "Prism instance", "Gracz importuje instancję raz. Przy każdym starcie gry Prism sam synchronizuje mody i configi z serwerem (packwiz): dodane, usunięte i podmienione, także po aktualizacji GTNH.": "Players import the instance once. On every game launch Prism syncs mods and configs with the server (packwiz): added, removed and replaced ones, including GTNH updates.", "Mody serwera u graczy": "Server mods for players", "Mody z zakładki Mody serwera. Odznacz te, które działają tylko na serwerze.": "Mods from the Server mods tab. Untick the ones that are server-only.", "zastępuje {0}": "replaces {0}", "też u klienta": "also on client", "Brak modów serwera": "No server mods", "Tylko u klienta": "Client only", "Wybierz pliki": "Choose files", "Mody, resource packi, shadery i configi tylko dla graczy. Nigdy nie trafiają na serwer. Mod o tej samej nazwie co mod z paczki zastępuje go. Configi edytujesz też w Plikach: overlay/client/config.": "Mods, resource packs, shaders and configs for players only. They never reach the server. A mod with the same name as a pack mod replaces it. Client configs can also be edited in Files: overlay/client/config.", "Brak dodatków klienta": "No client extras", "Ustawienia instancji": "Instance settings", "Unieważnij link": "Revoke link", "Nazwa instancji": "Instance name", "Nazwa serwera na liście": "Server name in the list", "Adres serwera": "Server address", "Tak gracze łączą się z grą, np. mc.example.pl albo IP:port.": "How players connect in game, e.g. mc.example.com or IP:port.", "Adres panelu dla graczy": "Panel address for players", "Pod tym adresem Prism pobiera mody. Musi być osiągalny dla graczy, np. https://mc.example.pl przez reverse proxy.": "Prism downloads mods from this address. Players must be able to reach it, e.g. https://mc.example.com via a reverse proxy.", "Pamięć gry (MB)": "Game memory (MB)", "GTNH zaleca 6–8 GB.": "GTNH recommends 6–8 GB.", "Java 17+ (zalecane)": "Java 17+ (recommended)", "Dołącz do serwera po starcie": "Join the server on launch", "Configi manualne serwera u graczy": "Server manual configs for players", "{0} plików z zakładki Configi manualne. Zwykle niepotrzebne.": "{0} files from the Manual configs tab. Usually not needed.", "Link zawiera tajny token. Każdy, kto go ma, może pobrać mody. Unieważnienie wymaga ponownego importu u wszystkich graczy. Pamiętaj o licencjach modów przy udostępnianiu poza swoją grupą.": "The link contains a secret token. Anyone who has it can download the mods. Revoking it means every player must import again. Mind mod licences when sharing outside your group.", "Zapisano": "Saved", "Unieważnić link?": "Revoke the link?", "Obecne instancje graczy przestaną się synchronizować. Po zbudowaniu każdy musi zaimportować instancję ponownie z nowego linku.": "Existing player instances stop syncing. After a rebuild everyone must import the instance again from the new link.", "Unieważnij": "Revoke", "Nowy link: zbuduj instancję ponownie": "New link: rebuild the instance", "Skopiowano": "Copied", "Budowanie instancji Prism": "Building Prism instance", "nieprawidłowy adres serwera": "invalid server address", "nieprawidłowy adres panelu (http(s)://host[:port])": "invalid panel address (http(s)://host[:port])", "nieprawidłowa wersja Javy": "invalid Java version", "nieprawidłowa pamięć": "invalid memory", "nieprawidłowa lista modów": "invalid mod list", "nieprawidłowa ścieżka": "invalid path", "mods: plik .jar, resourcepacks/shaderpacks: plik .zip": "mods: .jar file, resourcepacks/shaderpacks: .zip file", "instancja nie jest zbudowana": "the instance is not built", "trwa inna operacja": "another operation is running",
+"Do graczy nie trafiają: dodatki klienta są na stronie Paczka klienta.": "They never reach players: client extras live on the Client pack page.", "Paczka klienta": "Client pack", "niezbudowana": "not built", "nieaktualna": "outdated", "aktualna": "up to date", "<b>Serwer ma GTNH {0}, a paczka {1}.</b> Zbuduj ją ponownie, żeby gracze dostali nową wersję przy następnym starcie gry.": "<b>The server runs GTNH {0}, the pack {1}.</b> Rebuild it so players get the new version on their next game launch.", "Zbuduj paczkę": "Build pack", "Paczka nie jest jeszcze zbudowana. Pierwsza budowa pobierze klienta GTNH {0} (ok. 700 MB) i potrwa kilka minut.": "The pack has not been built yet. The first build downloads the GTNH {0} client (about 700 MB) and takes a few minutes.", "Publiczny: ten sam link jest na stronie logowania.": "Public: the same link is on the login page.", "Link z tajnym tokenem. Prism Launcher → Dodaj instancję → Importuj → wklej link.": "Link with a secret token. Prism Launcher → Add Instance → Import → paste the link.", "Gracze, którzy zaimportowali paczkę wcześniej, muszą zaimportować ją ponownie.": "Players who imported the pack before this must import it again.", "Oficjalny klient GTNH w wersji serwera plus Twoje dodatki poniżej. Gracz importuje paczkę raz, a przy każdym starcie gry Prism sam ją synchronizuje (packwiz): dodane, usunięte i podmienione pliki, także po aktualizacji GTNH.": "The official GTNH client in the server's version plus your extras below. Players import the pack once; on every game launch Prism syncs it (packwiz): added, removed and replaced files, including GTNH updates.", "Dodatki klienta": "Client extras", "Mody, resource packi, shadery i configi tylko dla graczy. Nigdy nie trafiają na serwer, a mody serwera nie trafiają do paczki: mod potrzebny po obu stronach wgraj w obu miejscach. Mod o tej samej nazwie co mod z paczki GTNH zastępuje go. Configi edytujesz też w Plikach: overlay/client/config.": "Mods, resource packs, shaders and configs for players only. They never reach the server, and server mods never go into the pack: upload a mod needed on both sides in both places. A mod with the same name as a GTNH pack mod replaces it. Client configs can also be edited in Files: overlay/client/config.", "Brak dodatków. Paczka to czysty klient GTNH.": "No extras. The pack is the plain GTNH client.", "Ustawienia paczki": "Pack settings", "Publiczne pobieranie paczki": "Public pack download", "Przycisk pobierania na stronie logowania, bez konta. Przez reverse proxy (np. NPM) paczka będzie dostępna z internetu. Pamiętaj o licencjach modów.": "A download button on the login page, no account needed. Through a reverse proxy (e.g. NPM) the pack is reachable from the internet. Mind mod licences.", "Link z tokenem": "Token link", "Działa zawsze, także przy wyłączonym publicznym pobieraniu. Unieważnienie wymaga ponownego importu u graczy, którzy go używają.": "Always works, also with public download off. Revoking it means players who use it must import again.", "Instancje zaimportowane z linku z tokenem przestaną się synchronizować. Po zbudowaniu gracze muszą zaimportować paczkę ponownie.": "Instances imported from the token link stop syncing. After a rebuild players must import the pack again.", "Nowy link: zbuduj paczkę ponownie": "New link: rebuild the pack", "Pobierz": "Download", "Zainstaluj Prism Launcher (prismlauncher.org).": "Install Prism Launcher (prismlauncher.org).", "Dodaj instancję → Importuj → wklej link albo wskaż pobrany plik.": "Add Instance → Import → paste the link or pick the downloaded file.", "Uruchom. Mody pobiorą się same i będą aktualizowane przy każdym starcie.": "Launch it. Mods download automatically and are updated on every launch.", "Budowanie instancji Prism": "Building Prism pack", "za dużo zapytań": "too many requests",
+"Mody z paczki": "Pack mods", "Mody manualne": "Manual mods", "Configi manualne": "Manual configs",
+"Backupy świata": "World backups", "Data": "Date", "Pełne kopie serwera": "Full server copies", "Pełna kopia teraz": "Full copy now", "Wersja": "Version", "Typ": "Type",
+"Całe <span class=\"mono\">server/</span> (świat, configi, gracze). gtnh robi je automatycznie przed każdą aktualizacją GTNH, żeby można było wrócić do poprzedniej wersji.": "The whole <span class=\"mono\">server/</span> folder (world, configs, players). gtnh makes one before every GTNH update so you can roll back.",
+"Aktualizacje": "Updates", "Aktualizacja robi pełną kopię, ostrzega graczy i składa serwer z Twoimi manualnymi modami i configami.": "An update makes a full copy, warns players and rebuilds the server with your manual mods and configs.",
+"Sprawdź": "Check", "Aktualizuj GTNH": "Update GTNH", "Aktualizuj Javę": "Update Java", "Aktualizuj gtnh i panel": "Update gtnh and panel",
+"Konserwacja": "Maintenance", "Przebudowa składa serwer od nowa z paczki i Twoich manualnych modów i configów. Działający serwer zostanie zrestartowany.": "A rebuild reassembles the server from the pack plus your manual mods and configs. A running server is restarted.",
+"Przebuduj serwer": "Rebuild server", "Diagnostyka": "Diagnostics", "Sprzątanie": "Clean up", "Natychmiast": "Immediate",
+"Bez odliczania dla graczy. Używaj, gdy nikt nie gra albo serwer nie odpowiada.": "No countdown for players. Use when nobody is playing or the server is stuck.",
+"Restart teraz": "Restart now", "Stop teraz": "Stop now", "Ostatnia operacja": "Last operation", "Brak operacji w tej sesji panelu.": "No operations in this panel session.",
+"Zamknij": "Close", "Zapisz jako manualny": "Save as manual", "Anuluj": "Cancel", "OK": "OK",
+"Działa": "Running", "Uruchamia się": "Starting", "Zatrzymuje się": "Stopping", "Błąd": "Failed", "Zatrzymany": "Stopped",
+"{0} ms na tick": "{0} ms per tick", "pomiar co 15 s…": "measured every 15 s…", "łączenie z RCON…": "connecting to RCON…", "wymaga RCON": "requires RCON", "serwer nie działa": "server is not running",
+"nikt nie gra": "nobody online", "{0} rdzeni · load {1}": "{0} cores · load {1}", "proces · heap {0}": "process · heap {0}", "proces Javy (RSS)": "Java process (RSS)",
+"<b>EULA Minecrafta nie jest zaakceptowana.</b> Serwer nie wystartuje. Zaakceptuj ją w kontenerze: <span class=\"mono\">gtnh eula accept</span>.": "<b>The Minecraft EULA is not accepted.</b> The server will not start. Accept it in the container: <span class=\"mono\">gtnh eula accept</span>.",
+"<b>Serwer zatrzymał się z błędem.</b> Sprawdź ostatnie linie w konsoli.": "<b>The server stopped with an error.</b> Check the last lines in the console.",
+"<b>Włącz RCON, żeby mierzyć TPS.</b> Panel włączy RCON z losowym hasłem. Pomiar ruszy po restarcie serwera, a komendy z panelu zaczną zwracać odpowiedzi.": "<b>Enable RCON to measure TPS.</b> The panel enables RCON with a random password. Measuring starts after a server restart, and commands sent from the panel will return their output.",
+"Włącz RCON": "Enable RCON", "<b>RCON odrzuca hasło.</b> Hasło w server.properties zmieniło się od startu serwera. Zrestartuj serwer.": "<b>RCON rejects the password.</b> The password in server.properties changed since the server started. Restart the server.",
+"<b>RCON nie odpowiada.</b> Jeśli dopiero go włączyłeś, zrestartuj serwer.": "<b>RCON is not responding.</b> If you just enabled it, restart the server.",
+"Czekam na pierwszy pomiar…": "Waiting for the first measurement…", "Serwer nie działa": "Server is not running", "Czas ticku wymiarów pojawi się po włączeniu RCON": "Per-dimension tick times appear once RCON is enabled",
+"Nikt nie gra": "Nobody online", "{0} online": "{0} online", "Wersja GTNH": "GTNH version", "Czas działania": "Uptime", "Java": "Java", "Heap": "Heap", "GC": "GC", "Autostart": "Autostart", "PID": "PID",
+"tak": "yes", "nie": "no", "RAM": "RAM", "Swap": "Swap", "nieużywany": "unused", "Dysk wolny": "Free disk", "{0} z {1}": "{0} of {1}", "Rdzenie": "Cores", "Load": "Load", "Adres gry": "Game address",
+"Ostatni": "Latest", "brak": "none", "Liczba": "Count", "Skopiowano adres": "Address copied",
+"RCON włączony. Zrestartuj serwer, żeby zaczął działać.": "RCON enabled. Restart the server for it to take effect.", "Zrestartować teraz?": "Restart now?",
+"RCON zadziała po restarcie serwera. Gracze dostaną ostrzeżenie.": "RCON takes effect after a server restart. Players will be warned.", "Restart": "Restart",
+"TPS": "TPS", "Czas ticku": "Tick time", "50 ms = 20 TPS": "50 ms = 20 TPS", "CPU": "CPU", "Pamięć procesu": "Process memory",
+"brak pomiarów (RCON)": "no measurements (RCON)", "brak danych": "no data",
+"odpowiedzi przez RCON": "responses via RCON", "przez konsolę serwera (włącz RCON, żeby widzieć odpowiedzi tutaj)": "via the server console (enable RCON to see responses here)",
+"Serwer": "Server", "Configi": "Configs", "Mody": "Mods", "Logi": "Logs", "Manualne": "Manual", "Edytuj": "Edit", "Pobierz": "Download", "Zmień nazwę": "Rename", "Usuń": "Delete",
+"Nic nie pasuje": "Nothing matches", "Pusty katalog": "Empty folder",
+"Pliki w <b>server/config</b> są nadpisywane przy aktualizacji GTNH. Żeby zmiana przetrwała, w edytorze kliknij <b>Zapisz jako manualny</b> albo dodaj plik w <a href=\"#mods/cfg\">Configach manualnych</a>.": "Files in <b>server/config</b> are overwritten when GTNH updates. To keep a change, click <b>Save as manual</b> in the editor or add the file under <a href=\"#mods/cfg\">Manual configs</a>.",
+"To nietknięte paczki GTNH. Nie zmieniaj ich: użyj <a href=\"#mods\">modów i configów manualnych</a>.": "These are untouched GTNH packs. Do not edit them: use <a href=\"#mods\">manual mods and configs</a>.",
+"Mody w <b>server/mods</b> są składane od nowa przy przebudowie. Własne mody dodawaj w <a href=\"#mods/extra\">Modach manualnych</a>.": "Mods in <b>server/mods</b> are reassembled on every rebuild. Add your own under <a href=\"#mods/extra\">Manual mods</a>.",
+"Nowa nazwa": "New name", "Zmień": "Rename", "Usunąć folder {0}?": "Delete folder {0}?", "Usunąć plik {0}?": "Delete file {0}?",
+"Folder zostanie usunięty razem z całą zawartością. Tego nie da się cofnąć.": "The folder and everything in it will be deleted. This cannot be undone.", "Tego nie da się cofnąć.": "This cannot be undone.",
+"Usunięto {0}": "Deleted {0}", "Nowy folder": "New folder", "Utwórz": "Create", "Nowy plik": "New file", "Wysyłam {0} ({1})…": "Uploading {0} ({1})…", "Wysłano {0}": "Uploaded {0}",
+"To plik binarny": "This is a binary file", "Plik jest za duży do edycji": "File is too large to edit", "{0} ({1}). Pobrać go?": "{0} ({1}). Download it?",
+"manualny": "manual", "z paczki": "from pack", "Zapisano": "Saved", "Zapisano jako config manualny — przetrwa aktualizacje": "Saved as a manual config — it will survive updates",
+"Zamknąć bez zapisu?": "Close without saving?", "Niezapisane zmiany przepadną.": "Unsaved changes will be lost.",
+"Ten config jest manualny: zapis trafia też do Twojej kopii, więc przetrwa aktualizacje GTNH.": "This config is manual: saving also updates your copy, so it survives GTNH updates.",
+"Ten config pochodzi z paczki i zostanie nadpisany przy aktualizacji. Kliknij <b>Zapisz jako manualny</b>, żeby go zachować.": "This config comes from the pack and will be overwritten on update. Click <b>Save as manual</b> to keep it.",
+"<b>Serwer nie działa.</b> Listy pochodzą z plików, a zmiany wymagają działającego serwera.": "<b>The server is not running.</b> Lists are read from files, and changes require a running server.",
+"Wyrzuć": "Kick", "Usuń z whitelisty": "Remove from whitelist", "Pusta": "Empty", "Wyrzucić {0}?": "Kick {0}?", "Powód (opcjonalnie):": "Reason (optional):", "Usunąć {0} z whitelisty?": "Remove {0} from the whitelist?", "Tak": "Yes", "Gotowe": "Done",
+"Zmiany zadziałają po restarcie serwera.": "Changes take effect after a server restart.", "1 niezapisana zmiana.": "1 unsaved change.", "{0} niezapisane zmiany.": "{0} unsaved changes.",
+"Zapisano. Zmiany zadziałają po restarcie serwera.": "Saved. Changes take effect after a server restart.", "Zrestartować serwer teraz?": "Restart the server now?", "Gracze dostaną ostrzeżenie z odliczaniem.": "Players will get a countdown warning.",
+"Ogólne": "General", "Nazwa i opis serwera, tryb i zasady gry.": "Server name and description, game mode and rules.",
+"Opis serwera (MOTD)": "Server description (MOTD)", "Tekst na liście serwerów w grze.": "Text shown in the in-game server list.",
+"Tryb gry": "Game mode", "Przetrwanie": "Survival", "Kreatywny": "Creative", "Przygoda": "Adventure", "Poziom trudności": "Difficulty", "Pokojowy": "Peaceful", "Łatwy": "Easy", "Normalny": "Normal", "Trudny": "Hard",
+"Hardcore": "Hardcore", "Jedno życie: po śmierci gracz zostaje widzem.": "One life: dead players become spectators.", "PvP": "PvP", "Gracze mogą ranić siebie nawzajem.": "Players can damage each other.",
+"Pozwól latać": "Allow flight", "Bez tego serwer wyrzuca graczy z jetpackami i latającymi przedmiotami z GTNH.": "Without it, the server kicks players using GTNH jetpacks and flying items.",
+"Bloki poleceń": "Command blocks", "Gracze i dostęp": "Players and access", "Kto może wejść i jak długo może stać bezczynnie.": "Who can join and how long they can stay idle.",
+"Maks. graczy": "Max players", "Whitelista": "Whitelist", "Wejść mogą tylko gracze z whitelisty (zakładka Gracze).": "Only whitelisted players can join (Players tab).",
+"Weryfikacja kont": "Account verification", "Sprawdzaj konta w Mojang. Wyłącz tylko w sieci bez dostępu do internetu.": "Verify accounts with Mojang. Disable only on an offline network.",
+"Wyrzucaj bezczynnych (min)": "Kick idle players (min)", "0 = nigdy.": "0 = never.", "Poziom uprawnień OP": "Operator permission level", "4 = pełne uprawnienia.": "4 = full permissions.",
+"Ochrona spawnu": "Spawn protection", "Promień w blokach, w którym tylko OP może budować.": "Radius in blocks where only operators can build.",
+"Świat": "World", "Generowanie i zasięg świata. Część zmian działa tylko dla nowych chunków.": "World generation and range. Some changes only affect new chunks.",
+"Folder świata": "World folder", "Ziarno": "Seed", "Puste = losowe. Działa tylko przy tworzeniu świata.": "Empty = random. Only used when the world is created.",
+"Typ świata": "World type", "Zasięg widzenia": "View distance", "W chunkach. Dla GTNH 8–12; mniej = lepszy TPS.": "In chunks. 8–12 for GTNH; lower = better TPS.",
+"Maks. wysokość budowania": "Max build height", "Struktury": "Structures", "Wioski, świątynie, lochy.": "Villages, temples, dungeons.", "Nether": "Nether",
+"Potwory": "Monsters", "Zwierzęta": "Animals", "Wieśniacy": "Villagers", "Sieć": "Network", "Porty i adresy, na których słucha serwer.": "Ports and addresses the server listens on.",
+"Port gry": "Game port", "Adres nasłuchu": "Listen address", "Puste = wszystkie interfejsy.": "Empty = all interfaces.", "Query (GameSpy)": "Query (GameSpy)", "Dla zewnętrznych list i monitoringu.": "For external server lists and monitoring.",
+"Port query": "Query port", "Statystyki dla Mojang": "Mojang usage statistics",
+"Zaawansowane": "Advanced", "Pozostałe ustawienia zmienisz bezpośrednio w pliku.": "Edit any other setting directly in the file.", "Edytuj server.properties": "Edit server.properties",
+"Argumenty JVM": "JVM arguments", "Skąd brać argumenty uruchomienia Javy.": "Where the Java launch arguments come from.",
+"Z paczki GTNH": "From the GTNH pack", "Dokładnie jak w skrypcie startowym paczki. Panel ustawia tylko pamięć. Zalecane.": "Exactly as in the pack's start script. The panel only sets memory. Recommended.",
+"Strojone przez gtnh": "Tuned by gtnh", "Argumenty paczki z wybranym garbage collectorem i dodatkowymi optymalizacjami.": "Pack arguments with a chosen garbage collector and extra optimizations.",
+"Ręczne": "Manual", "Wpisujesz wszystkie argumenty sam, jeden na linię.": "You write every argument yourself, one per line.",
+"Pamięć i Java": "Memory and Java", "Kontener: {0} RAM, {1} rdzeni.": "Container: {0} RAM, {1} cores.",
+"Wersja Javy": "Java version", "auto (najnowsze LTS dla paczki)": "auto (newest LTS for the pack)", "Heap (pamięć Javy)": "Heap (Java memory)", "auto albo np. 10G. Auto = RAM kontenera minus zapas dla systemu.": "auto or e.g. 10G. Auto = container RAM minus headroom for the system.",
+"Garbage collector": "Garbage collector", "auto (G1 do 12 GB, ZGC powyżej)": "auto (G1 up to 12 GB, ZGC above)", "G1, strojony (najlepszy TPS)": "G1, tuned (best TPS)", "ZGC (bez przycięć, więcej RAM)": "ZGC (no pauses, more RAM)", "Shenandoah": "Shenandoah",
+"Compact Object Headers": "Compact Object Headers", "Około 10–20% mniej zajętego heapu (Java 25+).": "About 10–20% less heap used (Java 25+).", "Transparent Huge Pages": "Transparent Huge Pages",
+"Argumenty ręczne": "Manual arguments", "Jeden argument na linię, bez -jar. Zapisane w /etc/gtnh/jvm-custom.args.": "One argument per line, without -jar. Stored in /etc/gtnh/jvm-custom.args.",
+"Wczytaj z paczki": "Load from pack", "Zapisz argumenty": "Save arguments", "Argumenty zapisane": "Arguments saved",
+"Dodatkowe flagi": "Extra flags", "Dopisywane na końcu, np. -Dfml.readTimeout=180.": "Appended at the end, e.g. -Dfml.readTimeout=180.",
+"Auto-zatwierdzanie brakujących ID": "Auto-confirm missing IDs", "Zawsze uruchamiaj z -Dfml.queryResult=confirm. Zwykle niepotrzebne: gtnh robi to raz po aktualizacji.": "Always start with -Dfml.queryResult=confirm. Usually unnecessary: gtnh does it once after an update.",
+"Limit startu (s)": "Start timeout (s)", "Limit zatrzymania (s)": "Stop timeout (s)", "Argumenty serwera": "Server arguments",
+"Linia uruchomienia": "Launch command", "Tak wystartuje serwer (gtnh jvm). Odświeża się po zapisie.": "How the server will start (gtnh jvm). Refreshes after saving.",
+"RCON pozwala panelowi mierzyć TPS i dostawać odpowiedzi na komendy.": "RCON lets the panel measure TPS and receive command output.",
+"Włącz RCON": "Enable RCON", "Port nasłuchuje na wszystkich interfejsach (chyba że ustawisz adres nasłuchu serwera). Nie przekierowuj go w routerze.": "The port listens on all interfaces (unless the server listen address is set). Do not forward it on your router.",
+"Port RCON": "RCON port", "Domyślnie 25575.": "Default 25575.", "Hasło RCON": "RCON password", "Długie i losowe. Panel używa go sam, nie musisz go pamiętać.": "Long and random. The panel uses it itself; you do not need to remember it.",
+"Losuj": "Generate", "Pokaż": "Show", "połączony": "connected", "włączony": "enabled", "wyłączony": "disabled",
+"Dostęp do panelu": "Panel access", "Port panelu": "Panel port", "Po zmianie: systemctl restart gtnh-web.": "After changing: systemctl restart gtnh-web.", "0.0.0.0 = wszystkie interfejsy.": "0.0.0.0 = all interfaces.",
+"Zmiana hasła": "Change password", "Inne zalogowane sesje zostaną wylogowane.": "Other signed-in sessions will be signed out.", "Nowe hasło (min. 8 znaków)": "New password (min. 8 characters)", "Zmień hasło": "Change password", "Hasło zmienione": "Password changed",
+"Język panelu": "Panel language", "Zapamiętywany w tej przeglądarce.": "Remembered in this browser.",
+"<b>Zmiany w modach czekają na przebudowę.</b> Przebudowa złoży serwer od nowa i zrestartuje go, jeśli działa.": "<b>Mod changes are waiting for a rebuild.</b> The rebuild reassembles the server and restarts it if it is running.",
+"Przebuduj teraz": "Rebuild now", "Szukaj moda": "Search mods", "{0} modów · {1} wyłączonych · GTNH {2}": "{0} mods · {1} disabled · GTNH {2}",
+"Mod": "Mod", "Stan": "State", "aktywny": "active", "wyłączony": "disabled", "Włącz": "Enable", "Wyłącz": "Disable", "Brak modów": "No mods",
+"Własne pliki .jar. Trafiają na serwer przy każdej przebudowie i aktualizacji.": "Your own .jar files. Added to the server on every rebuild and update.",
+"Przeciągnij tu plik .jar albo wybierz go z dysku.": "Drop a .jar file here or pick one from disk.", "Wybierz .jar": "Choose .jar", "Brak modów manualnych": "No manual mods",
+"Usunąć {0}?": "Delete {0}?", "Dodano {0}": "Added {0}",
+"Configi z tej listy są Twoje: przetrwają każdą aktualizację GTNH. Edytujesz je normalnie, zmiany od razu trafiają na serwer.": "Configs in this list are yours: they survive every GTNH update. Edit them as usual; changes go to the server right away.",
+"Dodaj config": "Add config", "Config": "Config", "zgodny z serwerem": "matches server", "zastosuje się przy przebudowie": "applied on next rebuild", "własny plik": "custom file",
+"Brak configów manualnych. Dodaj config, który chcesz zmienić na stałe.": "No manual configs yet. Add a config you want to change permanently.",
+"Zmienione na serwerze": "Changed on the server", "Te pliki zmieniły się od pierwszego startu tej wersji, ale nie są manualne: aktualizacja je nadpisze.": "These files changed since this version first started but are not manual: an update will overwrite them.",
+"Zachowaj": "Keep", "Zachowaj wszystkie": "Keep all", "nowy": "new",
+"Przestać traktować {0} jako manualny?": "Stop treating {0} as manual?", "Plik na serwerze wróci do wersji z paczki GTNH.": "The server file will return to the GTNH pack version.", "Przywróć z paczki": "Revert to pack",
+"Dodaj config manualny": "Add manual config", "Wpisz fragment nazwy, np. gregtech": "Type part of a name, e.g. gregtech", "Nic nie znaleziono": "Nothing found", "{0} jest teraz manualny": "{0} is now manual",
+"<b>Backupy robi też gtnh</b> ({0}). Backupy świata robi ServerUtilities, więc to podwójny zapis na dysk.": "<b>gtnh also makes backups</b> ({0}). ServerUtilities already backs up the world, so this doubles disk writes.",
+"Wyłącz backupy gtnh": "Disable gtnh backups", "Backupy gtnh wyłączone": "gtnh backups disabled",
+"<b>Backupy ServerUtilities są wyłączone.</b> Włącz je w ustawieniach poniżej.": "<b>ServerUtilities backups are disabled.</b> Enable them in the settings below.",
+"Backupów": "Backups", "Zajmują": "Size", "Co ile": "Interval", "co {0} h": "every {0} h", "na dysku": "on disk", "ServerUtilities": "ServerUtilities",
+"Brak backupów. ServerUtilities zrobi pierwszy według harmonogramu albo po kliknięciu „Backup teraz”.": "No backups yet. ServerUtilities makes the first one on schedule or when you click “Back up now”.",
+"Przywróć": "Restore", "Ustawienia ServerUtilities": "ServerUtilities settings", "Sekcja backups w serverutilities/serverutilities.cfg. Działa po restarcie serwera.": "The backups section of serverutilities/serverutilities.cfg. Takes effect after a server restart.",
+"Plik serverutilities.cfg pojawi się po pierwszym starcie serwera.": "serverutilities.cfg appears after the server's first start.", "Zapisz ustawienia": "Save settings",
+"Automatyczny restart": "Automatic restart", "Restart z ostrzeżeniem graczy. Pomaga na wycieki pamięci w dużych paczkach.": "Restart with a player warning. Helps with memory leaks in large packs.",
+"Kiedy": "When", "Następny": "Next", "codziennie 4:30": "daily 4:30", "2× dziennie": "twice a day", "w poniedziałki": "Mondays", "wyłącz": "off", "własny…": "custom…",
+"Ostrzeżenia (sekundy przed)": "Warnings (seconds before)", "np. 300 60 30 10 5": "e.g. 300 60 30 10 5", "Własny harmonogram": "Custom schedule",
+"Format systemd OnCalendar, np. *-*-* 03:00, daily, Mon *-*-* 03:00 albo off.": "systemd OnCalendar format, e.g. *-*-* 03:00, daily, Mon *-*-* 03:00 or off.", "Ustaw": "Set", "Harmonogram zapisany": "Schedule saved",
+"Przywrócić świat z backupu?": "Restore the world from a backup?",
+"{0}\n\nSerwer zostanie zatrzymany (z ostrzeżeniem graczy), obecny świat zostanie odłożony na bok, a potem serwer wystartuje z backupu.\n\nWpisz PRZYWRÓĆ, żeby potwierdzić.": "{0}\n\nThe server will stop (with a player warning), the current world will be moved aside, and the server will start from the backup.\n\nType RESTORE to confirm.",
+"Nie potwierdzono — anulowano": "Not confirmed — cancelled", "Usunąć backup?": "Delete backup?", "Usunięto": "Deleted", "Zapisano {0}": "Saved {0}",
+"Przywrócić pełną kopię?": "Restore the full copy?", "{0}\n\nSerwer zostanie zatrzymany, obecny stan odłożony jako server.pre-restore-*, a serwer wystartuje z kopii.\n\nWpisz PRZYWRÓĆ, żeby potwierdzić.": "{0}\n\nThe server will stop, the current state will be moved aside as server.pre-restore-*, and the server will start from the copy.\n\nType RESTORE to confirm.",
+"Brak pełnych kopii.": "No full copies.",
+"Zatrzymać serwer?": "Stop the server?", "Zatrzymaj": "Stop", "Zrestartować serwer?": "Restart the server?", "Zatrzymać serwer natychmiast?": "Stop the server immediately?",
+"Bez ostrzegania graczy. Świat zostanie zapisany.": "Players are not warned. The world will be saved.", "Zrestartować serwer natychmiast?": "Restart the server immediately?", "Bez ostrzegania graczy.": "Players are not warned.",
+"Przebudować serwer?": "Rebuild the server?", "Złoży serwer od nowa z paczki i Twoich manualnych modów i configów. Działający serwer zostanie zrestartowany.": "Reassembles the server from the pack and your manual mods and configs. A running server is restarted.", "Przebuduj": "Rebuild",
+"Zaktualizować Javę?": "Update Java?", "Nowa wersja zadziała po restarcie serwera.": "The new version takes effect after a server restart.", "Aktualizuj": "Update",
+"Zaktualizować gtnh i panel?": "Update gtnh and the panel?", "Panel na chwilę się rozłączy.": "The panel will disconnect briefly.", "Posprzątać?": "Clean up?",
+"Usunie stare wersje paczek, odłożone kopie serwera i pliki tymczasowe.": "Removes old pack versions, set-aside server copies and temporary files.", "Sprzątaj": "Clean up",
+"Aktualizacja GTNH": "GTNH update", "Zostaw puste, żeby wziąć najnowszą stabilną wersję, albo wpisz numer, np. 2.8.4.\nPrzed aktualizacją powstanie pełna kopia, a gracze dostaną ostrzeżenie.": "Leave empty for the latest stable version, or enter a version, e.g. 2.8.4.\nA full copy is made first and players are warned.",
+"w toku…": "in progress…", "zakończone": "finished", "błąd (kod {0})": "failed (code {0})", "w toku": "in progress", "błąd {0}": "error {0}",
+"Sesja wygasła": "Session expired", "złe hasło": "wrong password", "zaloguj się": "please sign in", "serwer nie działa": "server is not running",
+"za dużo prób — spróbuj za {0} s": "too many attempts — try again in {0} s", "auto": "auto", "tak": "yes",
+"Uruchamianie serwera": "Starting server", "Zatrzymywanie serwera": "Stopping server", "Restart serwera": "Restarting server", "Backup ServerUtilities": "ServerUtilities backup",
+"Przywracanie świata": "Restoring world", "Pełna kopia serwera": "Full server copy", "Przywracanie backupu": "Restoring backup", "Sprawdzanie aktualizacji": "Checking for updates",
+"Aktualizacja Javy": "Updating Java", "Aktualizacja gtnh": "Updating gtnh", "Przebudowa serwera": "Rebuilding server", "Zapis configów do overlay": "Saving configs",
+"rdzeni": "cores", "PRZYWRÓĆ": "RESTORE", "akcja niedozwolona": "action not allowed",
+"Login": "Username",
+"Pierwsze dane logowania są w <span class=\"mono\">/root/gtnh-web.creds</span> w kontenerze.": "The first login details are in <span class=\"mono\">/root/gtnh-web.creds</span> in the container.",
+"Użytkownicy": "Users",
+"Podgląd": "Viewer",
+"Operator": "Operator",
+"Administrator": "Administrator",
+"Zmień hasło": "Change password",
+"Konta": "Accounts",
+"Dodaj konto": "Add account",
+"<b>Podgląd</b> widzi stan, wykresy, konsolę i listy. <b>Operator</b> dodatkowo wysyła komendy, uruchamia i zatrzymuje serwer, zarządza graczami i robi backupy. <b>Administrator</b> ma pełny dostęp: pliki, konfiguracja, mody, aktualizacje, przywracanie i konta.": "<b>Viewer</b> sees status, charts, the console and lists. <b>Operator</b> can also send commands, start and stop the server, manage players and make backups. <b>Administrator</b> has full access: files, configuration, mods, updates, restores and accounts.",
+"Rola": "Role",
+"Hasło zmienione": "Password changed",
+"Dziennik zdarzeń": "Audit log",
+"Ostatnie 500 operacji od startu panelu; pełna historia w journalu (journalctl -u gtnh-web).": "Last 500 operations since the panel started; full history in the journal (journalctl -u gtnh-web).",
+"Czas": "Time",
+"Kto": "Who",
+"IP": "IP",
+"Operacja": "Operation",
+"Szczegóły": "Details",
+"Wynik": "Result",
+"Obecne hasło": "Current password",
+"Nowe hasło (min. 10 znaków)": "New password (min. 10 characters)",
+"Powtórz nowe hasło": "Repeat new password",
+"Inne zalogowane sesje tego konta zostaną wylogowane.": "Other sessions of this account will be signed out.",
+"Hasła się różnią": "Passwords do not match",
+"Ty": "You",
+"wyłączone": "disabled",
+"aktywne": "active",
+"{0} sesji": "{0} sessions",
+"Nowe hasło": "New password",
+"logowanie": "sign-in",
+"wylogowanie": "sign-out",
+"akcja": "action",
+"komenda": "command",
+"gracze": "players",
+"argumenty JVM": "JVM arguments",
+"harmonogram": "schedule",
+"mody": "mods",
+"wysłanie moda": "mod upload",
+"configi manualne": "manual configs",
+"zapis pliku": "file save",
+"wysłanie pliku": "file upload",
+"usunięcie pliku": "file delete",
+"zmiana nazwy": "rename",
+"nowy folder": "new folder",
+"konta": "accounts",
+"zmiana hasła": "password change",
+"włączenie RCON": "RCON enabled",
+"ustawienia backupów": "backup settings",
+"usunięcie backupu": "backup delete",
+"usunięcie kopii": "copy delete",
+"odmowa/błąd": "denied/failed",
+"Brak wpisów.": "No entries.",
+"Hasło dla {0}": "Password for {0}",
+"Przekaż je użytkownikowi. Nie będzie już widoczne.": "Give it to the user. It will not be shown again.",
+"Login (a–z, 0–9, _ . -)": "Username (a–z, 0–9, _ . -)",
+"Hasło (puste = wygeneruj)": "Password (empty = generate)",
+"Nowe konto": "New account",
+"Konto utworzone": "Account created",
+"Rola zmieniona": "Role changed",
+"Usunąć konto {0}?": "Delete account {0}?",
+"Nowe hasło dla {0}?": "New password for {0}?",
+"Obecne hasło przestanie działać, a sesje tego konta zostaną wylogowane.": "The current password stops working and this account's sessions are signed out.",
+"Wygeneruj": "Generate",
+"zły login lub hasło": "wrong username or password",
+"brak uprawnień": "permission denied",
+"stare hasło się nie zgadza": "the current password is wrong",
+"hasło: min. 10 znaków": "password: at least 10 characters",
+"nieprawidłowy login (a–z, 0–9, _ . -, 2–32 znaki)": "invalid username (a–z, 0–9, _ . -, 2–32 characters)",
+"taki użytkownik już istnieje": "this user already exists",
+"nieznana rola": "unknown role",
+"nie ma takiego użytkownika": "no such user",
+"to ostatni administrator": "this is the last administrator",
+"nie możesz wyłączyć własnego konta": "you cannot disable your own account",
+"nie możesz usunąć własnego konta": "you cannot delete your own account",
+"brak kont — utwórz je: gtnh web user add <login>": "no accounts — create one: gtnh web user add <login>",
+"ścieżka poza katalogami server/ i overlay/": "path outside server/ and overlay/",
+"bez -jar: jar startowy dodaje gtnh": "without -jar: gtnh adds the launch jar",
+"brak nagłówka X-GTNH": "missing X-GTNH header",
+"cel już istnieje": "target already exists",
+"hasło nie jest ustawione (gtnh web password)": "no password set (gtnh web password)",
+"hasło: min. 8 znaków, bez spacji": "password: at least 8 characters, no spaces",
+"manualne mogą być tylko pliki z server/config": "only files from server/config can be manual",
+"nie ma takiego backupu": "no such backup",
+"nie ma takiego pliku na serwerze": "no such file on the server",
+"nieprawidłowa komenda": "invalid command",
+"nieprawidłowa nazwa backupu": "invalid backup name",
+"nieprawidłowa nazwa": "invalid name",
+"nieprawidłowa operacja": "invalid operation",
+"nieprawidłowa wartość": "invalid value",
+"nieprawidłowa wersja": "invalid version",
+"nieprawidłowa ścieżka configu": "invalid config path",
+"nieprawidłowy cel": "invalid target",
+"nieprawidłowy harmonogram": "invalid schedule",
+"nieprawidłowy klucz lub wartość": "invalid key or value",
+"nieprawidłowy nick": "invalid player name",
+"nieznana akcja": "unknown action",
+"nieznana operacja": "unknown operation",
+"plik już istnieje": "file already exists",
+"plik za duży": "file too large",
+"pobrać można tylko plik": "only files can be downloaded",
+"podaj argumenty JVM, jeden na linię": "enter JVM arguments, one per line",
+"przerwane wysyłanie": "upload interrupted",
+"tego katalogu nie można przenieść": "this folder cannot be moved",
+"tego katalogu nie można usunąć": "this folder cannot be deleted",
+"to jest katalog": "this is a folder",
+"to musi być plik .jar": "this must be a .jar file",
+"to nie jest config manualny": "this is not a manual config",
+"trwa już operacja": "an operation is already running",
+"za duże żądanie": "request too large",
+"zły JSON": "bad JSON",
+"zły format": "bad format",
+"za dużo prób — spróbuj za": "too many attempts — try again in",
+"Włącz backupy": "Enable backups",
+"Ile backupów trzymać": "Backups to keep",
+"Co ile godzin": "Interval (hours)",
+"Kompresja (0–9)": "Compression (0–9)",
+"Folder backupów": "Backup folder",
+"Pokazuj rozmiar na czacie": "Show size in chat",
+"Bez komunikatów na czacie": "No chat messages",
+"Pakuj w osobnym wątku": "Compress in a separate thread",
+"Maks. rozmiar folderu": "Max folder size",
+"Tylko zajęte chunki": "Claimed chunks only",
+"Tylko gdy ktoś gra": "Only when players are online",
+"Usuwaj też nazwane backupy": "Also delete named backups",
+"Maks. łączny rozmiar": "Max total size",
+"Przywracanie świata": "Restoring world",
+"Backup ServerUtilities": "ServerUtilities backup",
+"Plik": "File",
+};
+let lang = localStorage.getItem("gtnh-lang") || ((navigator.language || "").toLowerCase().startsWith("pl") ? "pl" : "en");
+const T = (s, ...a) => { let r = lang === "en" ? (EN[s] ?? s) : s; a.forEach((v, i) => r = r.split(`{${i}}`).join(v)); return r; };
+const LOC = () => lang === "pl" ? "pl-PL" : "en-GB";
+const orig = new WeakMap();
+function translateStatic() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-t]").forEach(el => { el.innerHTML = T(el.dataset.t); });
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {acceptNode: n => n.parentElement.closest("script,style,svg,[data-t],[data-dyn]") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT});
+  let n; while ((n = w.nextNode())) {
+    if (!orig.has(n)) orig.set(n, n.nodeValue);
+    const o = orig.get(n), k = o.trim();
+    if (k) n.nodeValue = o.replace(k, T(k));
+  }
+  document.querySelectorAll("[placeholder],[title]").forEach(el => ["placeholder", "title"].forEach(a => {
+    if (!el.hasAttribute(a)) return;
+    const key = "o-" + a; if (!el.dataset[key.replace("-", "")]) el.dataset[key.replace("-", "")] = el.getAttribute(a);
+    el.setAttribute(a, T(el.dataset[key.replace("-", "")]));
+  }));
+  document.querySelectorAll("[data-lang]").forEach(s => s.innerHTML = ["pl", "en"].map(l => `<button type="button" class="${l === lang ? "on" : ""}" data-setlang="${l}">${l.toUpperCase()}</button>`).join(""));
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-setlang]"); if (!b) return;
+  lang = b.dataset.setlang; localStorage.setItem("gtnh-lang", lang);
+  translateStatic(); buildNav(); if (booted) { route(); if (S) renderStatus(); renderDock(); renderSysJob(); }
+});
+
+/* ================= helpers ================= */
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ico = n => `<svg class="i"><use href="#i-${n}"/></svg>`;
+const mb = v => v == null ? "—" : v >= 1024 ? (v / 1024).toFixed(1) + " GB" : v < 10 ? (+v).toFixed(1) + " MB" : Math.round(v) + " MB";
+const bytes = v => v == null ? "" : v < 1024 ? v + " B" : v < 1048576 ? (v / 1024).toFixed(1) + " KB" : v < 1073741824 ? (v / 1048576).toFixed(1) + " MB" : (v / 1073741824).toFixed(2) + " GB";
+const dur = s => { if (s == null) return "—"; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`; };
+const when = t => t ? new Date(t * 1000).toLocaleString(LOC(), {dateStyle: "short", timeStyle: "short"}) : "—";
+const clock = t => new Date(t * 1000).toLocaleTimeString(LOC(), {hour: "2-digit", minute: "2-digit"});
+const head = n => `https://mc-heads.net/avatar/${encodeURIComponent(n)}/24`;
+const avatar = (n, cls = "avatar") => `<img class="${cls}" src="${head(n)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`;
+
+const trErr = m => { if (lang !== "en" || EN[m]) return T(m); const i = m.search(/: | \d+ s$/); return i > 0 ? T(m.slice(0, i).replace(/ za$/, " za")) + m.slice(i) : m; };
+async function api(path, body, method) {
+  const o = {method: method || (body !== undefined ? "POST" : "GET"), headers: {"X-GTNH": "1"}};
+  if (body instanceof Blob) o.body = body;
+  else if (body !== undefined) { o.body = JSON.stringify(body); o.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(path, o);
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error(T("Sesja wygasła")); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(trErr(j.error || r.statusText));
+  return j;
+}
+function toast(msg, bad) {
+  const t = document.createElement("div"); t.className = "toast" + (bad ? " bad" : ""); t.textContent = msg;
+  $("#toasts").append(t); setTimeout(() => t.remove(), bad ? 7000 : 4000);
+}
+const fail = e => toast(e.message, true);
+
+function ask({title, text = "", input = null, ok = "OK", danger = false, type = "text", wide = false, extra = ""}) {
+  return new Promise(res => {
+    $("#mT").textContent = title; $("#mP").textContent = text; $("#mP").hidden = !text;
+    $("#mBox").className = wide ? "wide" : ""; $("#mExtra").innerHTML = extra;
+    const inp = $("#mIn"); inp.hidden = input === null; inp.type = type; inp.value = input ?? "";
+    const okb = $("#mOk"); okb.textContent = T(ok); okb.className = danger ? "danger fill" : "pri"; okb.hidden = ok === null;
+    $("#mNo").textContent = T("Anuluj");
+    $("#modal").hidden = false; (input !== null ? inp : okb).focus();
+    if (input !== null) inp.select();
+    const done = v => { $("#modal").hidden = true; okb.onclick = $("#mNo").onclick = inp.onkeydown = null; $("#mExtra").innerHTML = ""; res(v); };
+    ask.close = done;
+    okb.onclick = () => done(input !== null ? inp.value : true);
+    $("#mNo").onclick = () => done(null);
+    inp.onkeydown = e => { if (e.key === "Enter") okb.click(); };
+  });
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) $("#mNo").click(); });
+
+/* ================= login & nav ================= */
+function showLogin() { $("#app").hidden = true; $("#login").hidden = false; loginClientBox(); ($("#loginUser").value ? $("#loginPw") : $("#loginUser")).focus(); }
+$("#loginForm").onsubmit = async e => {
+  e.preventDefault(); $("#loginErr").hidden = true;
+  try { await api("/api/login", {username: $("#loginUser").value.trim(), password: $("#loginPw").value}); $("#loginPw").value = ""; boot(); }
+  catch (err) { $("#loginErr").textContent = err.message; $("#loginErr").hidden = false; }
+};
+$("#logout").onclick = async () => { await api("/api/logout", {}).catch(() => {}); showLogin(); };
+const PAGES = [["overview", "Przegląd", "gauge"], ["console", "Konsola", "term"], ["files", "Pliki", "folder", "admin"], ["players", "Gracze", "users"],
+  ["config", "Konfiguracja", "sliders", "admin"], ["mods", "Mody i configi", "package"], ["client", "Paczka klienta", "down"], ["backups", "Backupy", "archive"], ["system", "System", "server", "admin"],
+  ["users", "Użytkownicy", "shield", "admin"]];
+const LEVEL = {viewer: 1, operator: 2, admin: 3};
+let ME = {user: "", role: "viewer"};
+const can = r => LEVEL[ME.role] >= LEVEL[r || "viewer"];
+const ROLE_NAMES = {viewer: "Podgląd", operator: "Operator", admin: "Administrator"};
+function buildNav() { $("#nav").innerHTML = PAGES.filter(x => can(x[3])).map(([id, name, ic]) => `<a href="#${id}" data-p="${id}" class="${id === page ? "on" : ""}">${ico(ic)}${T(name)}</a>`).join(""); }
+let page = "", sub = "";
+function route() {
+  const [p0, s0] = location.hash.slice(1).split("/"), p = p0 || "overview";
+  if (!PAGES.some(x => x[0] === p && can(x[3]))) { location.hash = "overview"; return; }
+  page = p; sub = s0 || "";
+  PAGES.forEach(([id]) => $("#p-" + id).hidden = id !== p);
+  $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.p === p));
+  $("#pageTitle").textContent = T(PAGES.find(x => x[0] === p)[1]);
+  $("#side").classList.remove("open");
+  if (p === "mods" && sub) setModTab(sub, true);
+  if (p === "config" && sub) setCfgTab(sub, true);
+  ({overview: loadMetrics, console: () => { pollLog(); scrollTerm(); }, files: () => loadFiles(fpath), players: loadPlayers,
+    config: loadConfig, mods: loadMods, client: loadClient, backups: loadBackups, system: renderSysJob, users: loadUsers})[p]?.();
+}
+window.addEventListener("hashchange", route);
+$("#menuBtn").onclick = e => { e.stopPropagation(); $("#side").classList.toggle("open"); };
+document.addEventListener("click", e => { if ($("#side").classList.contains("open") && !e.target.closest("#side")) $("#side").classList.remove("open"); });
+
+/* ================= actions & job dock ================= */
+const CONFIRM = {
+  stop: ["Zatrzymać serwer?", "Gracze dostaną ostrzeżenie z odliczaniem.", "Zatrzymaj", true],
+  restart: ["Zrestartować serwer?", "Gracze dostaną ostrzeżenie z odliczaniem.", "Restart"],
+  "stop-now": ["Zatrzymać serwer natychmiast?", "Bez ostrzegania graczy. Świat zostanie zapisany.", "Zatrzymaj", true],
+  "restart-now": ["Zrestartować serwer natychmiast?", "Bez ostrzegania graczy.", "Restart"],
+  rebuild: ["Przebudować serwer?", "Złoży serwer od nowa z paczki i Twoich manualnych modów i configów. Działający serwer zostanie zrestartowany.", "Przebuduj"],
+  "java-update": ["Zaktualizować Javę?", "Nowa wersja zadziała po restarcie serwera.", "Aktualizuj"],
+  "self-update": ["Zaktualizować gtnh i panel?", "Panel na chwilę się rozłączy.", "Aktualizuj"],
+  cleanup: ["Posprzątać?", "Usunie stare wersje paczek, odłożone kopie serwera i pliki tymczasowe.", "Sprzątaj", true],
+};
+async function act(a, arg, skipConfirm) {
+  const c = CONFIRM[a];
+  if (c && !skipConfirm && !await ask({title: T(c[0]), text: T(c[1]), ok: c[2], danger: c[3]})) return;
+  try { await api("/api/action", {action: a, arg}); dockClosed = false; pollJob(); } catch (e) { fail(e); }
+}
+document.addEventListener("click", e => { const b = e.target.closest("[data-act]"); if (b) act(b.dataset.act); });
+$("#updBtn").onclick = async () => {
+  const v = await ask({title: T("Aktualizacja GTNH"), text: T("Zostaw puste, żeby wziąć najnowszą stabilną wersję, albo wpisz numer, np. 2.8.4.\nPrzed aktualizacją powstanie pełna kopia, a gracze dostaną ostrzeżenie."), input: "", ok: "Aktualizuj"});
+  if (v !== null) act("update", v.trim(), true);
+};
+let job = null, jobTimer = null, dockClosed = false, dockOpen = false;
+async function pollJob() {
+  clearTimeout(jobTimer);
+  try { job = await api("/api/job"); } catch (e) { return; }
+  renderDock(); renderSysJob();
+  if (job.running) jobTimer = setTimeout(pollJob, 1000);
+  else { pollStatus(); if (page === "backups") loadBackups(); if (page === "mods") loadMods(); if (page === "client") loadClient(); }
+}
+const jobState = () => job.running ? T("w toku…") : job.rc === 0 ? T("zakończone") : T("błąd (kod {0})", job.rc);
+function renderDock() {
+  const d = $("#dock");
+  if (!job || !job.name || dockClosed) { d.hidden = true; return; }
+  d.hidden = false; $("#dockSpin").hidden = !job.running;
+  $("#dockT").textContent = T(job.label);
+  $("#dockS").textContent = jobState();
+  $("#dockS").style.color = job.running ? "" : job.rc === 0 ? "var(--ok)" : "var(--bad)";
+  const o = $("#dockOut"); o.hidden = !dockOpen; o.textContent = job.output.join("\n") || "…"; o.scrollTop = o.scrollHeight;
+}
+$("#dockH").onclick = e => { if (e.target.closest("#dockX")) return; dockOpen = !dockOpen; renderDock(); };
+$("#dockX").onclick = () => { dockClosed = true; renderDock(); };
+function renderSysJob() {
+  if (!job || !job.name) return;
+  $("#sysJobT").textContent = T(job.label);
+  $("#sysJobS").innerHTML = `<span class="pill ${job.running ? "warn" : job.rc === 0 ? "ok" : "bad"}">${esc(job.running ? T("w toku") : job.rc === 0 ? T("zakończone") : T("błąd {0}", job.rc))}</span>`;
+  const o = $("#sysJob"); o.textContent = job.output.join("\n") || "…"; o.scrollTop = o.scrollHeight;
+}
+
+/* ================= status ================= */
+let S = null, stTimer = null;
+const statusOf = s => {
+  if (!s) return ["…", ""];
+  if (s.state === "active" && s.ready) return ["Działa", "ok live"];
+  if (s.state === "active" || s.state === "activating") return ["Uruchamia się", "warn"];
+  if (s.state === "deactivating") return ["Zatrzymuje się", "warn"];
+  if (s.state === "failed") return ["Błąd", "bad"];
+  return ["Zatrzymany", ""];
+};
+const tpsClass = t => t == null ? "" : t >= 19 ? "ok" : t >= 15 ? "warn" : "bad";
+async function pollStatus() {
+  clearTimeout(stTimer);
+  try { S = await api("/api/status"); renderStatus(); } catch (e) {}
+  stTimer = setTimeout(pollStatus, 3000);
+}
+function setMeter(id, pct, cls) { const m = $(id); m.style.width = Math.max(0, Math.min(100, pct || 0)) + "%"; m.style.background = cls ? `var(--${cls})` : ""; }
+const kv = rows => rows.map(([k, v]) => `<dt>${esc(T(k))}</dt><dd>${v}</dd>`).join("");
+function renderStatus() {
+  const s = S, [label, cls] = statusOf(s);
+  const p = $("#sPill"); p.className = "pill " + cls; p.textContent = T(label);
+  $("#sVer").textContent = s.version ? "v" + s.version : "";
+  $("#sMotd").textContent = s.motd || "GT New Horizons";
+  $("#addr").textContent = s.address;
+  const on = s.state === "active" || s.state === "activating", busy = s.job.running;
+  $$("[data-act]").forEach(b => {
+    const a = b.dataset.act;
+    b.disabled = busy || (a === "start" ? on : ["stop", "restart", "stop-now", "restart-now"].includes(a) ? !on : a === "backup" ? !s.ready : false);
+  });
+  if (busy && (!job || !job.running)) { dockClosed = false; pollJob(); }
+
+  const t = s.tps;
+  $("#kTps").innerHTML = t == null ? "—" : `<span style="color:var(--${tpsClass(t)})">${t.toFixed(1)}</span><small> / 20</small>`;
+  $("#kTpsS").textContent = s.mspt != null ? T("{0} ms na tick", s.mspt.toFixed(1)) : s.ready ? (s.rcon ? (s.tps_error === "rcon-off" || !s.tps_error ? T("łączenie z RCON…") : T("pomiar co 15 s…")) : T("wymaga RCON")) : T("serwer nie działa");
+  setMeter("#kTpsM", t == null ? 0 : t / 20 * 100, tpsClass(t));
+  const pl = s.players;
+  $("#kPl").innerHTML = pl ? `${pl.online}<small> / ${pl.max}</small>` : "—";
+  $("#kPlS").textContent = pl ? (pl.online ? pl.names.slice(0, 4).join(", ") + (pl.online > 4 ? "…" : "") : T("nikt nie gra")) : "—";
+  setMeter("#kPlM", pl && pl.max ? pl.online / pl.max * 100 : 0);
+  $("#kCpu").innerHTML = s.cpu == null ? "—" : `${Math.round(s.cpu)}<small> %</small>`;
+  $("#kCpuS").textContent = T("{0} rdzeni · load {1}", s.cores, s.load.map(x => x.toFixed(2)).join(" "));
+  setMeter("#kCpuM", s.cpu == null ? 0 : s.cpu / s.cores);
+  const heap = s.jvm.heap_mb;
+  $("#kRam").innerHTML = s.rss_mb == null ? "—" : `${(s.rss_mb / 1024).toFixed(1)}<small> GB</small>`;
+  $("#kRamS").textContent = s.rss_mb == null ? "—" : heap ? T("proces · heap {0}", mb(heap)) : T("proces Javy (RSS)");
+  setMeter("#kRamM", s.rss_mb && s.mem_total ? s.rss_mb / s.mem_total * 100 : 0);
+
+  let ban = "";
+  const B = (html, kind, btn = "") => `<div class="banner ${kind || ""}"${kind === "bad" ? ' style="background:var(--bad-bg)"' : ""}><p>${T(html)}</p>${btn}</div>`;
+  if (!s.eula) ban += B("<b>EULA Minecrafta nie jest zaakceptowana.</b> Serwer nie wystartuje. Zaakceptuj ją w kontenerze: <span class=\"mono\">gtnh eula accept</span>.");
+  if (s.state === "failed") ban += B("<b>Serwer zatrzymał się z błędem.</b> Sprawdź ostatnie linie w konsoli.", "bad", `<a class="btn" href="#console">${T("Konsola")}</a>`);
+  if (s.ready && !s.rcon) ban += B("<b>Włącz RCON, żeby mierzyć TPS.</b> Panel włączy RCON z losowym hasłem. Pomiar ruszy po restarcie serwera, a komendy z panelu zaczną zwracać odpowiedzi.", "info", `<button class="pri" id="rconOn" data-min="admin">${T("Włącz RCON")}</button>`);
+  else if (s.tps_error === "rcon-auth") ban += B("<b>RCON odrzuca hasło.</b> Hasło w server.properties zmieniło się od startu serwera. Zrestartuj serwer.");
+  else if (s.ready && s.tps_error === "rcon-error") ban += B("<b>RCON nie odpowiada.</b> Jeśli dopiero go włączyłeś, zrestartuj serwer.", "", `<button data-act="restart" data-min="operator">${T("Restart")}</button>`);
+  if ($("#ovBanner").dataset.h !== ban) { $("#ovBanner").innerHTML = ban; $("#ovBanner").dataset.h = ban; }
+  $("#ovBanner").hidden = !ban;
+
+  $("#dims").innerHTML = s.dims.length ? s.dims.slice(0, 8).map(d => {
+    const c = tpsClass(d.tps);
+    return `<div class="dim-row"><span>${esc(d.name)} <span class="faint">${esc(d.id)}</span></span><span style="color:var(--${c});text-align:right;font-weight:600">${d.tps.toFixed(1)}</span><span class="faint" style="text-align:right">${d.mspt.toFixed(1)} ms</span><div class="bar"><i style="width:${Math.min(100, d.mspt / 50 * 100)}%;background:var(--${d.mspt > 50 ? "bad" : d.mspt > 35 ? "warn" : "acc"})"></i></div></div>`;
+  }).join("") : `<div class="empty">${T(s.rcon ? (s.ready ? "Czekam na pierwszy pomiar…" : "Serwer nie działa") : "Czas ticku wymiarów pojawi się po włączeniu RCON")}</div>`;
+  $("#ovPlayers").innerHTML = pl && pl.names.length ? pl.names.map(n => `<span class="chip">${avatar(n, "")}${esc(n)}</span>`).join("")
+    : `<span class="faint">${pl ? (pl.online ? T("{0} online", pl.online) : T("Nikt nie gra")) : T("Serwer nie działa")}</span>`;
+  $("#infoSrv").innerHTML = kv([["Wersja GTNH", esc(s.version || "—")], ["Czas działania", dur(s.uptime)], ["Java", esc(s.jvm.java || "—")],
+    ["Heap", s.jvm.heap_mb ? mb(s.jvm.heap_mb) : esc(s.conf.HEAP)], ["GC", esc(s.jvm.gc || s.conf.GC)], ["Autostart", T(s.autostart ? "tak" : "nie")], ["PID", esc(s.pid || "—")]]);
+  const used = s.mem_total - s.mem_avail;
+  $("#infoCt").innerHTML = kv([["RAM", `${mb(used)} / ${mb(s.mem_total)}`], ["Swap", s.swap_used > 0 ? `<span style="color:var(--warn)">${mb(s.swap_used)}</span>` : T("nieużywany")],
+    ["Dysk wolny", T("{0} z {1}", mb(s.disk_free), mb(s.disk_total))], ["Rdzenie", esc(s.cores)], ["Load", s.load.map(x => x.toFixed(2)).join(" · ")], ["Adres gry", `<span class="mono">${esc(s.address)}</span>`]]);
+  const lb = s.last_backup;
+  $("#infoBk").innerHTML = kv([["Ostatni", lb ? when(lb.mtime) : `<span style="color:var(--warn)">${T("brak")}</span>`], ["Rozmiar", lb ? mb(lb.size_mb) : "—"], ["Liczba", esc(s.backups_count)]]);
+}
+document.addEventListener("click", async e => {
+  if (e.target.id !== "rconOn") return;
+  try {
+    await api("/api/rcon/setup", {}); toast(T("RCON włączony. Zrestartuj serwer, żeby zaczął działać."));
+    if (await ask({title: T("Zrestartować teraz?"), text: T("RCON zadziała po restarcie serwera. Gracze dostaną ostrzeżenie."), ok: "Restart"})) act("restart", "", true);
+  } catch (err) { fail(err); }
+});
+$("#addrBtn").onclick = () => navigator.clipboard?.writeText(S?.address || "").then(() => toast(T("Skopiowano adres")));
+
+/* ================= charts ================= */
+let range = 3600, mTimer = null, hist = [];
+$("#rangeTabs").onclick = e => { const b = e.target.closest("[data-r]"); if (!b) return; range = +b.dataset.r; $$("#rangeTabs button").forEach(x => x.classList.toggle("on", x === b)); loadMetrics(); };
+const CHARTS = [
+  {k: "tps", t: "TPS", fmt: v => v.toFixed(1), min: 0, max: 20, ref: 20},
+  {k: "mspt", t: "Czas ticku", fmt: v => v.toFixed(1) + " ms", min: 0, max: 60, ref: 50},
+  {k: "cpu", t: "CPU", fmt: v => Math.round(v) + "%", min: 0, max: null},
+  {k: "rss", t: "Pamięć procesu", fmt: v => (v / 1024).toFixed(1) + " GB", min: 0, max: null},
+  {k: "players", t: "Gracze", fmt: v => String(Math.round(v)), min: 0, max: null, step: true},
+];
+$("#charts").innerHTML = CHARTS.map(c => `<div class="chart" id="ch-${c.k}"><div class="row" style="justify-content:space-between"><h3 data-dyn>${c.t}</h3><span class="now" data-now></span></div><svg></svg><div class="tip"></div></div>`).join("");
+async function loadMetrics() {
+  clearTimeout(mTimer);
+  if (page !== "overview") return;
+  CHARTS.forEach(c => $(`#ch-${c.k} h3`).textContent = T(c.t));
+  try { hist = await api("/api/metrics?range=" + range); drawAll(); } catch (e) {}
+  mTimer = setTimeout(loadMetrics, 10000);
+}
+function drawAll() { CHARTS.forEach(drawChart); }
+function drawChart(c) {
+  const box = $("#ch-" + c.k), svg = box.querySelector("svg"), W = svg.clientWidth || 300, H = 150, L = 38, R = 8, Tp = 10, Bt = 22;
+  const pts = hist.filter(h => h[c.k] != null);
+  const last = pts[pts.length - 1];
+  box.querySelector("[data-now]").textContent = last ? c.fmt(last[c.k]) : "—";
+  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--faint)" font-size="13">${esc(T(c.k === "tps" || c.k === "mspt" ? "brak pomiarów (RCON)" : "brak danych"))}</text>`; return; }
+  const now = Date.now() / 1000, t0 = now - range;
+  let max = c.max ?? (Math.max(...pts.map(p => p[c.k])) * 1.15 || 1);
+  if (c.k === "mspt") max = Math.max(60, ...pts.map(p => p.mspt * 1.1));
+  if (c.k === "cpu") max = Math.max(100, max);
+  if (c.k === "players") max = Math.max(4, Math.ceil(max));
+  const x = t => L + (t - t0) / range * (W - L - R), y = v => Tp + (1 - (v - c.min) / (max - c.min)) * (H - Tp - Bt);
+  let d = "", area = "", prev = null, seg = [];
+  const segs = [];
+  for (const p of pts) { if (p.t < t0) continue; if (prev && p.t - prev.t > 60) { segs.push(seg); seg = []; } seg.push(p); prev = p; }
+  if (seg.length) segs.push(seg);
+  for (const s of segs) {
+    let line = "";
+    s.forEach((p, i) => { const X = x(p.t).toFixed(1), Y = y(p[c.k]).toFixed(1); line += !i ? `M${X},${Y}` : c.step ? `H${X}V${Y}` : `L${X},${Y}`; });
+    d += line; area += `${line}L${x(s[s.length - 1].t).toFixed(1)},${H - Bt}L${x(s[0].t).toFixed(1)},${H - Bt}Z`;
+  }
+  const ticks = [c.min, (c.min + max) / 2, max];
+  const grid = ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" fill="var(--faint)" font-size="11">${c.k === "rss" ? (v / 1024).toFixed(v >= 10240 ? 0 : 1) : Math.round(v)}</text>`).join("");
+  const xl = [t0, t0 + range / 2, now].map((t, i) => `<text x="${x(t)}" y="${H - 5}" text-anchor="${["start", "middle", "end"][i]}" fill="var(--faint)" font-size="11">${clock(t)}</text>`).join("");
+  const ref = c.ref != null && c.ref <= max ? `<line x1="${L}" x2="${W - R}" y1="${y(c.ref)}" y2="${y(c.ref)}" stroke="var(--${c.k === "mspt" ? "bad" : "ok"})" stroke-dasharray="4 4" stroke-width="1" opacity=".7"/>` : "";
+  const gid = "g" + c.k;
+  svg.innerHTML = `<defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".28"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs>${grid}${xl}${ref}<path d="${area}" fill="url(#${gid})"/><path d="${d}" fill="none" stroke="var(--acc)" stroke-width="2" stroke-linejoin="round"/><line class="cx" y1="${Tp}" y2="${H - Bt}" stroke="var(--dim)" stroke-width="1" visibility="hidden"/><circle class="cd" r="4" fill="var(--acc)" stroke="var(--card)" stroke-width="2" visibility="hidden"/><rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/>`;
+  const tip = box.querySelector(".tip"), cx = svg.querySelector(".cx"), cd = svg.querySelector(".cd");
+  svg.onpointermove = e => {
+    const r = svg.getBoundingClientRect(), t = t0 + (e.clientX - r.left - L) / (W - L - R) * range;
+    let best = null; for (const p of pts) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    if (!best) return;
+    const X = x(best.t), Y = y(best[c.k]);
+    cx.setAttribute("x1", X); cx.setAttribute("x2", X); cx.setAttribute("visibility", "visible");
+    cd.setAttribute("cx", X); cd.setAttribute("cy", Y); cd.setAttribute("visibility", "visible");
+    tip.style.display = "block"; tip.style.left = X + "px"; tip.style.top = (Y + 30) + "px";
+    tip.textContent = `${clock(best.t)} · ${c.fmt(best[c.k])}`;
+  };
+  svg.onpointerleave = () => { tip.style.display = "none"; cx.setAttribute("visibility", "hidden"); cd.setAttribute("visibility", "hidden"); };
+}
+const chartRO = new ResizeObserver(() => { if (page === "overview") drawAll(); });
+chartRO.observe($("#charts"));
+
+/* ================= console ================= */
+let cursor = "", logTimer = null, logLines = [];
+const QUICK = ["list", "forge tps", "save-all", "time set day", "weather clear"];
+$("#quick").innerHTML = QUICK.map(q => `<button class="sm" data-q="${esc(q)}" data-dyn>${esc(q)}</button>`).join("");
+$("#quick").onclick = e => { const b = e.target.closest("[data-q]"); if (b) sendCmd(b.dataset.q); };
+const lvl = l => /\/(ERROR|FATAL|SEVERE)\]|Exception|^\s+at /.test(l) ? "e" : /\/(WARN|WARNING)\]/.test(l) ? "w" : /\]: <[^>]+> /.test(l) ? "c" : "";
+function lineEl(l, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = l; return d; }
+function passes(l, c) {
+  const f = $("#logFilter").value.toLowerCase(), v = $("#logLevel").value;
+  if (f && !l.toLowerCase().includes(f)) return false;
+  if (v === "w" && c !== "w" && c !== "e") return false;
+  if (v === "e" && c !== "e") return false;
+  if (v === "c" && c !== "c") return false;
+  return true;
+}
+function addLines(lines, forced) {
+  const term = $("#term"), frag = document.createDocumentFragment();
+  for (const l of lines) { const c = forced || lvl(l); logLines.push([l, c]); if (passes(l, c)) frag.append(lineEl(l, c)); }
+  if (logLines.length > 5000) logLines.splice(0, logLines.length - 5000);
+  term.append(frag);
+  while (term.childElementCount > 3000) term.firstElementChild.remove();
+  scrollTerm();
+}
+function scrollTerm() { if ($("#logFollow").checked) { const t = $("#term"); t.scrollTop = t.scrollHeight; } }
+function rerender() { const t = $("#term"); t.textContent = ""; const f = document.createDocumentFragment(); logLines.filter(([l, c]) => passes(l, c)).slice(-3000).forEach(([l, c]) => f.append(lineEl(l, c))); t.append(f); scrollTerm(); }
+$("#logFilter").oninput = rerender; $("#logLevel").onchange = rerender;
+$("#logClear").onclick = () => { logLines = []; $("#term").textContent = ""; };
+async function pollLog() {
+  clearTimeout(logTimer);
+  try { const r = await api("/api/logs?cursor=" + encodeURIComponent(cursor)); cursor = r.cursor || cursor; if (r.lines.length) addLines(r.lines); } catch (e) {}
+  logTimer = setTimeout(pollLog, page === "console" ? 1500 : 6000);
+}
+const chist = JSON.parse(localStorage.getItem("gtnh-cmd-hist") || "[]"); let hi = chist.length;
+async function sendCmd(c) {
+  addLines(["> " + c], "me");
+  try {
+    const r = await api("/api/cmd", {command: c});
+    $("#cmdVia").textContent = T(r.via === "rcon" ? "odpowiedzi przez RCON" : "przez konsolę serwera (włącz RCON, żeby widzieć odpowiedzi tutaj)");
+    if (r.via === "rcon" && r.output.trim()) addLines(r.output.trim().split("\n"), "out");
+  } catch (e) { addLines(["✘ " + e.message], "e"); }
+}
+$("#cmdForm").onsubmit = e => {
+  e.preventDefault(); const c = $("#cmdIn").value.trim(); if (!c) return;
+  if (chist[chist.length - 1] !== c) chist.push(c); chist.splice(0, chist.length - 100); localStorage.setItem("gtnh-cmd-hist", JSON.stringify(chist)); hi = chist.length;
+  $("#cmdIn").value = ""; sendCmd(c.replace(/^\//, ""));
+};
+$("#cmdIn").onkeydown = e => {
+  if (e.key === "ArrowUp" && hi > 0) { hi--; $("#cmdIn").value = chist[hi]; e.preventDefault(); }
+  if (e.key === "ArrowDown") { hi = Math.min(chist.length, hi + 1); $("#cmdIn").value = chist[hi] || ""; e.preventDefault(); }
+};
+
+/* ================= files ================= */
+let fpath = "server", fdata = null;
+const TEXT_EXT = /\.(cfg|conf|properties|txt|json|json5|toml|ya?ml|log|sh|md|ini|xml|zs|js|lang|csv|mcmeta|list|sha256|args|cache)$|^[^.]+$/i;
+const SHORT = [["server", "Serwer"], ["server/config", "Configi"], ["server/mods", "Mody"], ["server/logs", "Logi"], ["overlay", "Manualne"], ["server/backups", "Backupy"]];
+const join = (a, b) => a ? a + "/" + b : b;
+async function loadFiles(p) {
+  $("#fShort").innerHTML = SHORT.map(([q, n]) => `<button class="sm" data-go="${q}">${ico("folder")}${T(n)}</button>`).join("");
+  try { fdata = await api("/api/files?path=" + encodeURIComponent(p)); fpath = fdata.path; renderFiles(); }
+  catch (e) { fail(e); if (p !== "") loadFiles(""); }
+}
+function renderFiles() {
+  const parts = fpath ? fpath.split("/") : [];
+  $("#crumbs").innerHTML = `<button data-go="">/opt/gtnh</button>` + parts.map((s, i) => `<span class="faint">/</span><button data-go="${esc(parts.slice(0, i + 1).join("/"))}">${esc(s)}</button>`).join("");
+  const f = $("#fFilter").value.toLowerCase(), rows = fdata.entries.filter(e => !f || e.name.toLowerCase().includes(f));
+  const up = fpath ? `<tr><td colspan="4"><span class="fname d" data-go="${esc(parts.slice(0, -1).join("/"))}">${ico("chev")}..</span></td></tr>` : "";
+  const tt = k => esc(T(k));
+  $("#fList").innerHTML = up + rows.map(e => {
+    const p = esc(join(fpath, e.name));
+    return `<tr><td><span class="fname ${e.dir ? "d" : ""}" data-${e.dir ? "go" : "open"}="${p}">${ico(e.dir ? "folder" : "file")}${esc(e.name)}</span></td><td class="r faint">${e.dir ? "" : bytes(e.size)}</td><td class="faint">${when(e.mtime)}</td><td class="act">${e.dir ? "" : `<button class="sm icon ghost" title="${tt("Edytuj")}" data-edit="${p}">${ico("edit")}</button><a class="btn sm icon ghost" style="min-height:32px" title="${tt("Pobierz")}" href="/api/files/download?path=${encodeURIComponent(join(fpath, e.name))}">${ico("down")}</a>`}<button class="sm icon ghost" title="${tt("Zmień nazwę")}" data-ren="${p}">${ico("rename")}</button><button class="sm icon ghost danger" title="${tt("Usuń")}" data-del="${p}" data-dir="${e.dir ? 1 : ""}">${ico("trash")}</button></td></tr>`;
+  }).join("") + (rows.length ? "" : `<tr><td colspan="4" class="faint">${T(f ? "Nic nie pasuje" : "Pusty katalog")}</td></tr>`);
+  let hint = "";
+  if (fpath.startsWith("server/config")) hint = `<div class="banner info"><p>${T("Pliki w <b>server/config</b> są nadpisywane przy aktualizacji GTNH. Żeby zmiana przetrwała, w edytorze kliknij <b>Zapisz jako manualny</b> albo dodaj plik w <a href=\"#mods/cfg\">Configach manualnych</a>.")}</p></div>`;
+  else if (fpath.startsWith("releases")) hint = `<div class="banner"><p>${T("To nietknięte paczki GTNH. Nie zmieniaj ich: użyj <a href=\"#mods\">modów i configów manualnych</a>.")}</p></div>`;
+  else if (fpath === "server/mods" || fpath.startsWith("server/mods/")) hint = `<div class="banner info"><p>${T("Mody w <b>server/mods</b> są składane od nowa przy przebudowie. Własne mody dodawaj w <a href=\"#mods/extra\">Modach manualnych</a>.")}</p></div>`;
+  $("#fHint").innerHTML = hint;
+}
+$("#fFilter").oninput = () => fdata && renderFiles();
+$("#fRefresh").onclick = () => loadFiles(fpath);
+$("#fCard").onclick = async e => {
+  const t = e.target.closest("[data-go],[data-open],[data-edit],[data-ren],[data-del]");
+  if (!t) return;
+  if (t.dataset.go !== undefined) return loadFiles(t.dataset.go);
+  if (t.dataset.open || t.dataset.edit) {
+    const p = t.dataset.open || t.dataset.edit, ent = fdata.entries.find(x => join(fpath, x.name) === p);
+    if (t.dataset.edit || TEXT_EXT.test(p.split("/").pop()) || (ent && ent.size < 65536)) return openEditor(p);
+    location.href = "/api/files/download?path=" + encodeURIComponent(p); return;
+  }
+  if (t.dataset.ren) {
+    const old = t.dataset.ren, n = await ask({title: T("Nowa nazwa"), input: old.split("/").pop(), ok: "Zmień"});
+    if (!n || n === old.split("/").pop()) return;
+    try { await api("/api/files/rename", {from: old, to: join(old.split("/").slice(0, -1).join("/"), n)}); loadFiles(fpath); } catch (err) { fail(err); }
+  }
+  if (t.dataset.del) {
+    const p = t.dataset.del, name = p.split("/").pop();
+    if (!await ask({title: T(t.dataset.dir ? "Usunąć folder {0}?" : "Usunąć plik {0}?", name), text: T(t.dataset.dir ? "Folder zostanie usunięty razem z całą zawartością. Tego nie da się cofnąć." : "Tego nie da się cofnąć."), ok: "Usuń", danger: true})) return;
+    try { await api("/api/files/delete", {path: p}); toast(T("Usunięto {0}", name)); loadFiles(fpath); } catch (err) { fail(err); }
+  }
+};
+$("#fNewDir").onclick = async () => { const n = await ask({title: T("Nowy folder"), input: "", ok: "Utwórz"}); if (n) api("/api/files/mkdir", {path: join(fpath, n)}).then(() => loadFiles(fpath), fail); };
+$("#fNewFile").onclick = async () => { const n = await ask({title: T("Nowy plik"), input: "", ok: "Utwórz"}); if (n) api("/api/files/write", {path: join(fpath, n), content: "", create: true}).then(() => { loadFiles(fpath); openEditor(join(fpath, n)); }, fail); };
+$("#fUpBtn").onclick = () => $("#fUp").click();
+$("#fUp").onchange = e => { upload([...e.target.files]); e.target.value = ""; };
+const fc = $("#fCard");
+fc.ondragover = e => { e.preventDefault(); fc.classList.add("drop"); };
+fc.ondragleave = e => { if (!fc.contains(e.relatedTarget)) fc.classList.remove("drop"); };
+fc.ondrop = e => { e.preventDefault(); fc.classList.remove("drop"); upload([...e.dataTransfer.files]); };
+async function upload(files) {
+  for (const f of files) {
+    toast(T("Wysyłam {0} ({1})…", f.name, bytes(f.size)));
+    try { await api(`/api/files/upload?dir=${encodeURIComponent(fpath)}&name=${encodeURIComponent(f.name)}`, f, "PUT"); toast(T("Wysłano {0}", f.name)); } catch (e) { fail(e); }
+  }
+  loadFiles(fpath);
+}
+
+/* ================= editor ================= */
+let cm = null, edFile = null, edDirty = false, cmLoad = null, edAfter = null;
+function loadCM() {
+  if (cmLoad) return cmLoad;
+  const base = "https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/";
+  const css = document.createElement("link"); css.rel = "stylesheet"; css.href = base + "codemirror.min.css"; document.head.append(css);
+  const js = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = base + src; s.onload = ok; s.onerror = no; document.head.append(s); });
+  cmLoad = js("codemirror.min.js").then(() => Promise.all(["mode/properties/properties.min.js", "mode/javascript/javascript.min.js", "mode/shell/shell.min.js", "mode/toml/toml.min.js", "mode/yaml/yaml.min.js"].map(js))).then(() => true, () => false);
+  return cmLoad;
+}
+const modeOf = p => /\.json5?$/i.test(p) ? {name: "javascript", json: true} : /\.sh$/i.test(p) ? "shell" : /\.toml$/i.test(p) ? "toml" : /\.ya?ml$/i.test(p) ? "yaml" : /\.js$/i.test(p) ? "javascript" : "properties";
+function edTag() {
+  const inCfg = edFile.path.startsWith("server/config/");
+  $("#edManual").hidden = !inCfg || edFile.overlay;
+  $("#edTag").innerHTML = inCfg ? `<span class="tag ${edFile.overlay ? "ok" : "warn"}">${T(edFile.overlay ? "manualny" : "z paczki")}</span>` : "";
+  $("#edNote").innerHTML = inCfg ? `<div class="banner ${edFile.overlay ? "info" : ""}" style="border-radius:0;border-width:0 0 1px"><p>${T(edFile.overlay ? "Ten config jest manualny: zapis trafia też do Twojej kopii, więc przetrwa aktualizacje GTNH." : "Ten config pochodzi z paczki i zostanie nadpisany przy aktualizacji. Kliknij <b>Zapisz jako manualny</b>, żeby go zachować.")}</p></div>` : "";
+}
+async function openEditor(p, after) {
+  let f;
+  try { f = await api("/api/files/read?path=" + encodeURIComponent(p)); } catch (e) { return fail(e); }
+  if (f.binary || f.too_big) {
+    if (await ask({title: T(f.binary ? "To plik binarny" : "Plik jest za duży do edycji"), text: T("{0} ({1}). Pobrać go?", p, bytes(f.size)), ok: "Pobierz"})) location.href = "/api/files/download?path=" + encodeURIComponent(p);
+    return;
+  }
+  edFile = f; edDirty = false; edAfter = after || null;
+  $("#edPath").textContent = "/opt/gtnh/" + f.path;
+  edTag();
+  $("#editor").hidden = false;
+  const host = $("#edHost"); host.textContent = "";
+  const ok = await loadCM();
+  if (ok && window.CodeMirror) {
+    cm = CodeMirror(host, {value: f.content, mode: modeOf(f.path), lineNumbers: true, indentUnit: 4, tabSize: 4});
+    cm.on("change", () => { edDirty = true; });
+    setTimeout(() => { cm.refresh(); cm.focus(); }, 0);
+  } else {
+    cm = null; const ta = document.createElement("textarea"); ta.id = "edTa"; ta.value = f.content; ta.spellcheck = false; ta.oninput = () => edDirty = true; host.append(ta); ta.focus();
+  }
+}
+const edValue = () => cm ? cm.getValue() : $("#edTa").value;
+async function edSave(manual) {
+  try {
+    const r = await api("/api/files/write", {path: edFile.path, content: edValue(), overlay: !!manual});
+    edDirty = false; if (r.manual) edFile.overlay = true; edTag();
+    toast(T(manual ? "Zapisano jako config manualny — przetrwa aktualizacje" : "Zapisano"));
+  } catch (e) { fail(e); }
+}
+$("#edSave").onclick = () => edSave(false);
+$("#edManual").onclick = () => edSave(true);
+$("#edClose").onclick = async () => {
+  if (edDirty && !await ask({title: T("Zamknąć bez zapisu?"), text: T("Niezapisane zmiany przepadną."), ok: "Zamknij", danger: true})) return;
+  $("#editor").hidden = true;
+  if (edAfter) edAfter(); else if (page === "files") loadFiles(fpath);
+};
+document.addEventListener("keydown", e => { if (!$("#editor").hidden && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); edSave(false); } });
+
+/* ================= players ================= */
+let P = null;
+async function loadPlayers() {
+  try { P = await api("/api/players"); } catch (e) { return fail(e); }
+  const off = !P.running;
+  $("#plBanner").innerHTML = off ? `<div class="banner"><p>${T("<b>Serwer nie działa.</b> Listy pochodzą z plików, a zmiany wymagają działającego serwera.")}</p></div>` : "";
+  $("#plCount").textContent = `${P.count} / ${P.max}`;
+  const who = n => `<span class="row" style="gap:10px">${avatar(n)}<b>${esc(n)}</b></span>`;
+  const isOp = n => P.ops.some(o => o.name.toLowerCase() === n.toLowerCase());
+  $("#plOnline").innerHTML = P.online.length ? P.online.map(n => `<tr><td>${who(n)}${isOp(n) ? ` <span class="tag acc">OP</span>` : ""}</td><td class="act" data-min="operator"><button class="sm" data-pl="kick" data-n="${esc(n)}">${T("Wyrzuć")}</button></td></tr>`).join("")
+    : `<tr><td class="faint">${T(off ? "Serwer nie działa" : "Nikt nie gra")}</td></tr>`;
+  $("#wlOn").checked = P.whitelist_on; $("#wlOn").disabled = off || !can("operator");
+  $("#wlList").innerHTML = P.whitelist.length ? P.whitelist.map(n => `<tr><td>${who(n)}</td><td class="act" data-min="operator"><button class="sm icon ghost danger" title="${esc(T("Usuń z whitelisty"))}" data-pl="whitelist-remove" data-n="${esc(n)}">${ico("trash")}</button></td></tr>`).join("") : `<tr><td class="faint">${T("Pusta")}</td></tr>`;
+  $$("#wlForm button").forEach(b => b.disabled = off);
+}
+async function plOp(op, name) {
+  let reason = "";
+  if (op === "kick") { const r = await ask({title: T("Wyrzucić {0}?", name), text: T("Powód (opcjonalnie):"), input: "", ok: "Wyrzuć"}); if (r === null) return; reason = r; }
+  if (op === "whitelist-remove" && !await ask({title: T("Usunąć {0} z whitelisty?", name), ok: "Tak", danger: true})) return;
+  try { await api("/api/players", {op, name, reason}); toast(T("Gotowe")); } catch (e) { fail(e); }
+  setTimeout(loadPlayers, 700);
+}
+$("#p-players").onclick = e => { const b = e.target.closest("[data-pl]"); if (b) plOp(b.dataset.pl, b.dataset.n); };
+$("#wlOn").onchange = e => plOp(e.target.checked ? "whitelist-on" : "whitelist-off", "");
+$("#wlForm").onsubmit = e => { e.preventDefault(); const n = $("#wlNick").value.trim(); if (n) { plOp("whitelist-add", n); $("#wlNick").value = ""; } };
+
+/* ================= configuration ================= */
+const BOOL = "bool", NUM = "num", TXT = "text";
+const SRV = [
+  ["Ogólne", "Nazwa i opis serwera, tryb i zasady gry.", [
+    ["motd", "Opis serwera (MOTD)", TXT, "Tekst na liście serwerów w grze."],
+    ["gamemode", "Tryb gry", [["0", "Przetrwanie"], ["1", "Kreatywny"], ["2", "Przygoda"]]],
+    ["difficulty", "Poziom trudności", [["0", "Pokojowy"], ["1", "Łatwy"], ["2", "Normalny"], ["3", "Trudny"]]],
+    ["hardcore", "Hardcore", BOOL, "Jedno życie: po śmierci gracz zostaje widzem."],
+    ["pvp", "PvP", BOOL, "Gracze mogą ranić siebie nawzajem."],
+    ["allow-flight", "Pozwól latać", BOOL, "Bez tego serwer wyrzuca graczy z jetpackami i latającymi przedmiotami z GTNH."],
+    ["enable-command-block", "Bloki poleceń", BOOL]]],
+  ["Gracze i dostęp", "Kto może wejść i jak długo może stać bezczynnie.", [
+    ["max-players", "Maks. graczy", NUM],
+    ["white-list", "Whitelista", BOOL, "Wejść mogą tylko gracze z whitelisty (zakładka Gracze)."],
+    ["online-mode", "Weryfikacja kont", BOOL, "Sprawdzaj konta w Mojang. Wyłącz tylko w sieci bez dostępu do internetu."],
+    ["player-idle-timeout", "Wyrzucaj bezczynnych (min)", NUM, "0 = nigdy."],
+    ["op-permission-level", "Poziom uprawnień OP", [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]], "4 = pełne uprawnienia."],
+    ["spawn-protection", "Ochrona spawnu", NUM, "Promień w blokach, w którym tylko OP może budować."]]],
+  ["Świat", "Generowanie i zasięg świata. Część zmian działa tylko dla nowych chunków.", [
+    ["level-name", "Folder świata", TXT], ["level-seed", "Ziarno", TXT, "Puste = losowe. Działa tylko przy tworzeniu świata."], ["level-type", "Typ świata", TXT],
+    ["view-distance", "Zasięg widzenia", NUM, "W chunkach. Dla GTNH 8–12; mniej = lepszy TPS."], ["max-build-height", "Maks. wysokość budowania", NUM],
+    ["generate-structures", "Struktury", BOOL, "Wioski, świątynie, lochy."], ["allow-nether", "Nether", BOOL], ["spawn-monsters", "Potwory", BOOL], ["spawn-animals", "Zwierzęta", BOOL], ["spawn-npcs", "Wieśniacy", BOOL]]],
+  ["Sieć", "Porty i adresy, na których słucha serwer.", [
+    ["server-port", "Port gry", NUM], ["server-ip", "Adres nasłuchu", TXT, "Puste = wszystkie interfejsy."],
+    ["enable-query", "Query (GameSpy)", BOOL, "Dla zewnętrznych list i monitoringu."], ["query.port", "Port query", NUM], ["snooper-enabled", "Statystyki dla Mojang", BOOL]]],
+];
+let cfgTab = "srv", PR = {}, PR0 = {}, GC = {}, GC0 = {}, CM = {}, rconShow = false;
+function setCfgTab(t, noLoad) {
+  cfgTab = ["srv", "jvm", "rcon", "panel"].includes(t) ? t : "srv";
+  $$("#cfgTabs button").forEach(x => x.classList.toggle("on", x.dataset.tab === cfgTab));
+  if (!noLoad) renderConfig();
+}
+$("#cfgTabs").onclick = e => { const b = e.target.closest("[data-tab]"); if (b) setCfgTab(b.dataset.tab); };
+async function loadConfig() {
+  try {
+    const [p, g] = await Promise.all([api("/api/props"), api("/api/gtnhconf")]);
+    PR0 = Object.fromEntries(p.props); PR = {...PR0}; GC0 = {...g.values}; GC = {...GC0}; CM = g;
+    renderConfig();
+  } catch (e) { fail(e); }
+}
+function control(ns, key, type, v) {
+  const id = `${ns}-${key.replace(/\W/g, "_")}`, data = `id="${id}" data-ns="${ns}" data-k="${esc(key)}"`;
+  if (type === BOOL) return `<input type="checkbox" class="tg" ${data} ${v === "true" ? "checked" : ""}>`;
+  if (Array.isArray(type)) return `<select ${data}>${(type.some(o => o[0] === v) ? type : [[v, v || "—"], ...type]).map(([o, n]) => `<option value="${esc(o)}" ${o === v ? "selected" : ""}>${esc(T(n))}</option>`).join("")}</select>`;
+  return `<input ${data} value="${esc(v)}" ${type === NUM ? 'inputmode="numeric"' : ""} autocomplete="off">`;
+}
+const isChanged = (ns, k) => { const a = (ns === "p" ? PR : GC)[k] ?? "", b = (ns === "p" ? PR0 : GC0)[k] ?? ""; return a !== b && !(b === "" && a === "false"); };
+function setRow(ns, key, label, type, hint) {
+  const v = (ns === "p" ? PR : GC)[key] ?? "";
+  return `<div class="set ${isChanged(ns, key) ? "changed" : ""}" data-row="${ns}:${esc(key)}"><div class="l"><b>${esc(T(label))}</b>${hint ? `<small>${T(hint)}</small>` : ""}<small class="mono faint" style="font-size:11.5px">${esc(key)}</small></div><div class="c">${control(ns, key, type, v)}</div></div>`;
+}
+const card = (title, desc, inner, headExtra = "") => `<div class="card"><header><h2>${esc(T(title))}</h2>${headExtra}</header>${desc ? `<p class="desc">${T(desc)}</p>` : ""}${inner}</div>`;
+function renderConfig() {
+  const body = $("#cfgBody");
+  if (cfgTab === "srv") {
+    body.innerHTML = SRV.map(([g, d, fs]) => card(g, d, `<div class="sets">${fs.map(f => setRow("p", f[0], f[1], f[2], f[3])).join("")}</div>`)).join("")
+      + card("Zaawansowane", "Pozostałe ustawienia zmienisz bezpośrednio w pliku.", `<div><button id="propsEdit">${ico("edit")}${T("Edytuj server.properties")}</button></div>`);
+  } else if (cfgTab === "jvm") {
+    const mode = GC.JVM_MODE || "pack";
+    const modes = [["pack", "Z paczki GTNH", "Dokładnie jak w skrypcie startowym paczki. Panel ustawia tylko pamięć. Zalecane."],
+      ["tuned", "Strojone przez gtnh", "Argumenty paczki z wybranym garbage collectorem i dodatkowymi optymalizacjami."],
+      ["custom", "Ręczne", "Wpisujesz wszystkie argumenty sam, jeden na linię."]];
+    let h = card("Argumenty JVM", "Skąd brać argumenty uruchomienia Javy.", `<div class="modes">${modes.map(([m, t, d]) => `<button type="button" class="mode ${m === mode ? "on" : ""}" data-mode="${m}"><b>${T(t)}</b><span>${T(d)}</span></button>`).join("")}</div>`);
+    if (mode !== "custom") {
+      const rows = [["JAVA_VERSION", "Wersja Javy", [["auto", "auto (najnowsze LTS dla paczki)"], ["17", "17"], ["21", "21"], ["25", "25"]]],
+        ["HEAP", "Heap (pamięć Javy)", TXT, "auto albo np. 10G. Auto = RAM kontenera minus zapas dla systemu."]];
+      if (mode === "tuned") rows.push(["GC", "Garbage collector", [["auto", "auto (G1 do 12 GB, ZGC powyżej)"], ["g1", "G1, strojony (najlepszy TPS)"], ["zgc", "ZGC (bez przycięć, więcej RAM)"], ["shenandoah", "Shenandoah"]]],
+        ["COMPACT_HEADERS", "Compact Object Headers", [["auto", "auto"], ["yes", "tak"], ["no", "nie"]], "Około 10–20% mniej zajętego heapu (Java 25+)."], ["HUGEPAGES", "Transparent Huge Pages", [["auto", "auto"], ["yes", "tak"], ["no", "nie"]]]);
+      rows.push(["JVM_EXTRA", "Dodatkowe flagi", TXT, "Dopisywane na końcu, np. -Dfml.readTimeout=180."]);
+      h += card("Pamięć i Java", T("Kontener: {0} RAM, {1} rdzeni.", mb(CM.mem_total), CM.cores), `<div class="sets">${rows.map(r => setRow("g", ...r)).join("")}</div>`);
+    } else {
+      const val = CM.custom_args || "";
+      h += card("Argumenty ręczne", "Jeden argument na linię, bez -jar. Zapisane w /etc/gtnh/jvm-custom.args.",
+        `<textarea id="jvmCustom" rows="14" spellcheck="false">${esc(val)}</textarea><div class="row"><button id="jvmLoadPack">${T("Wczytaj z paczki")}</button><span class="grow"></span><button class="pri" id="jvmSaveCustom">${ico("save")}${T("Zapisz argumenty")}</button></div>`);
+      h += card("Pamięć i Java", "", `<div class="sets">${setRow("g", "JAVA_VERSION", "Wersja Javy", [["auto", "auto (najnowsze LTS dla paczki)"], ["17", "17"], ["21", "21"], ["25", "25"]])}</div>`);
+    }
+    h += card("Zaawansowane", "", `<div class="sets">${[["FML_AUTO_CONFIRM", "Auto-zatwierdzanie brakujących ID", [["no", "nie"], ["yes", "tak"]], "Zawsze uruchamiaj z -Dfml.queryResult=confirm. Zwykle niepotrzebne: gtnh robi to raz po aktualizacji."],
+      ["SERVER_ARGS", "Argumenty serwera", TXT], ["START_TIMEOUT", "Limit startu (s)", NUM], ["STOP_TIMEOUT", "Limit zatrzymania (s)", NUM]].map(r => setRow("g", ...r)).join("")}</div>`);
+    h += card("Linia uruchomienia", "Tak wystartuje serwer (gtnh jvm). Odświeża się po zapisie.", `<pre class="code">${esc(CM.jvm)}</pre>`);
+    body.innerHTML = h;
+  } else if (cfgTab === "rcon") {
+    const ron = PR["enable-rcon"] === "true", st = ron ? (S && S.ready && S.rcon && !S.tps_error ? "połączony" : "włączony") : "wyłączony";
+    body.innerHTML = card("RCON", "RCON pozwala panelowi mierzyć TPS i dostawać odpowiedzi na komendy.", `<div class="sets">
+      ${setRow("p", "enable-rcon", "Włącz RCON", BOOL, "Port nasłuchuje na wszystkich interfejsach (chyba że ustawisz adres nasłuchu serwera). Nie przekierowuj go w routerze.")}
+      ${setRow("p", "rcon.port", "Port RCON", NUM, "Domyślnie 25575.")}
+      <div class="set ${isChanged("p", "rcon.password") ? "changed" : ""}"><div class="l"><b>${T("Hasło RCON")}</b><small>${T("Długie i losowe. Panel używa go sam, nie musisz go pamiętać.")}</small></div><div class="c"><input id="p-rcon_password" data-ns="p" data-k="rcon.password" type="${rconShow ? "text" : "password"}" value="${esc(PR["rcon.password"] || "")}" autocomplete="off"><button type="button" class="icon" id="rconShow" title="${esc(T("Pokaż"))}">${ico("search")}</button><button type="button" id="rconGen">${T("Losuj")}</button></div></div></div>`,
+      `<span class="pill ${st === "połączony" ? "ok" : st === "włączony" ? "warn" : ""}">${T(st)}</span>`);
+  } else {
+    body.innerHTML = card("Język panelu", "Zapamiętywany w tej przeglądarce.", `<div><div class="seg" data-lang>${["pl", "en"].map(l => `<button type="button" class="${l === lang ? "on" : ""}" data-setlang="${l}">${l === "pl" ? "Polski" : "English"}</button>`).join("")}</div></div>`)
+      + card("Dostęp do panelu", "", `<div class="sets">${setRow("g", "WEB_PORT", "Port panelu", NUM, "Po zmianie: systemctl restart gtnh-web.")}${setRow("g", "WEB_BIND", "Adres nasłuchu", TXT, "0.0.0.0 = wszystkie interfejsy.")}</div>`)
+      ;
+  }
+  updateSaveBar();
+}
+function onCfgInput(e) {
+  const el = e.target; if (!el.dataset || !el.dataset.k) return;
+  const src = el.dataset.ns === "p" ? PR : GC;
+  src[el.dataset.k] = el.type === "checkbox" ? String(el.checked) : el.value;
+  el.closest(".set")?.classList.toggle("changed", isChanged(el.dataset.ns, el.dataset.k));
+  updateSaveBar();
+}
+$("#p-config").addEventListener("input", onCfgInput);
+$("#p-config").addEventListener("change", onCfgInput);
+const diff = (a, b) => Object.keys(a).filter(k => a[k] !== (b[k] ?? "") && !(b[k] === undefined && (a[k] === "" || a[k] === "false")));
+function updateSaveBar() {
+  const n = diff(PR, PR0).length + diff(GC, GC0).length;
+  $("#saveBar").hidden = !n; $("#saveN").textContent = n === 1 ? T("1 niezapisana zmiana.") : T("{0} niezapisane zmiany.", n);
+  $("#saveHint").textContent = T("Zmiany zadziałają po restarcie serwera.");
+}
+$("#saveUndo").onclick = () => { PR = {...PR0}; GC = {...GC0}; renderConfig(); };
+$("#saveDo").onclick = async () => {
+  const pd = diff(PR, PR0), gd = diff(GC, GC0);
+  try {
+    if (GC.JVM_MODE === "custom" && GC0.JVM_MODE !== "custom") await saveCustom(true);
+    if (pd.length) await api("/api/props", {set: Object.fromEntries(pd.map(k => [k, PR[k]]))});
+    if (gd.length) await api("/api/gtnhconf", {set: Object.fromEntries(gd.map(k => [k, GC[k]]))});
+    toast(T("Zapisano. Zmiany zadziałają po restarcie serwera.")); await loadConfig();
+    if (S && S.state === "active" && await ask({title: T("Zrestartować serwer teraz?"), text: T("Gracze dostaną ostrzeżenie z odliczaniem."), ok: "Restart"})) act("restart", "", true);
+  } catch (e) { fail(e); }
+};
+async function saveCustom(quiet) {
+  const ta = $("#jvmCustom"); const args = ta ? ta.value : CM.custom_args;
+  await api("/api/jvm/custom", {args}); CM.custom_args = args;
+  if (!quiet) toast(T("Argumenty zapisane"));
+}
+$("#p-config").addEventListener("click", async e => {
+  const m = e.target.closest("[data-mode]");
+  if (m) { GC.JVM_MODE = m.dataset.mode; renderConfig(); return; }
+  if (e.target.closest("#propsEdit")) return openEditor("server/server.properties", loadConfig);
+  if (e.target.closest("#rconShow")) { rconShow = !rconShow; $("#p-rcon_password").type = rconShow ? "text" : "password"; }
+  if (e.target.closest("#rconGen")) { const a = new Uint8Array(18); crypto.getRandomValues(a); const i = $("#p-rcon_password"); i.value = btoa(String.fromCharCode(...a)).replace(/[+/=]/g, ""); rconShow = true; i.type = "text"; i.dispatchEvent(new Event("input", {bubbles: true})); }
+  if (e.target.closest("#jvmLoadPack")) {
+    const heap = (CM.jvm.match(/-Xmx\S+/) || [""])[0], xms = heap.replace("-Xmx", "-Xms");
+    $("#jvmCustom").value = [xms, heap, ...(CM.pack_args || "").split("\n")].filter(Boolean).join("\n");
+  }
+  if (e.target.closest("#jvmSaveCustom")) { try { await saveCustom(); if (GC0.JVM_MODE === "custom") { const g = await api("/api/gtnhconf"); CM = g; renderConfig(); } } catch (err) { fail(err); } }
+});
+
+/* ================= mods & manual configs ================= */
+let M = null, C = null, modTab = "pack";
+const dirty = () => localStorage.getItem("gtnh-mods-dirty") === "1";
+function setModTab(t, noLoad) {
+  modTab = ["pack", "extra", "cfg"].includes(t) ? t : "pack";
+  $$("#modTabs button").forEach(x => x.classList.toggle("on", x.dataset.tab === modTab));
+  if (!noLoad) loadMods();
+}
+$("#modTabs").onclick = e => { const b = e.target.closest("[data-tab]"); if (b) setModTab(b.dataset.tab); };
+async function loadMods() {
+  try { if (modTab === "cfg") C = await api("/api/configs"); else M = await api("/api/mods"); renderMods(); } catch (e) { fail(e); }
+}
+function renderMods() {
+  if (job && job.name === "rebuild" && !job.running && job.rc === 0) localStorage.removeItem("gtnh-mods-dirty");
+  $("#modBanner").innerHTML = dirty() && can("admin") ? `<div class="banner"><p>${T("<b>Zmiany w modach czekają na przebudowę.</b> Przebudowa złoży serwer od nowa i zrestartuje go, jeśli działa.")}</p><button class="pri" data-act="rebuild">${T("Przebuduj teraz")}</button></div>` : "";
+  const body = $("#modBody");
+  if (modTab === "pack") {
+    const dis = M.pack.filter(m => m.disabled_by).length;
+    body.innerHTML = `<div class="card"><header><h2>${T("Mody z paczki")}</h2><span class="faint" style="font-size:13px">${T("{0} modów · {1} wyłączonych · GTNH {2}", M.pack.length, dis, esc(M.version || "—"))}</span><input id="modFilter" placeholder="${esc(T("Szukaj moda"))}" style="width:220px;min-height:36px"></header>
+      <div class="tw" style="max-height:640px;overflow:auto"><table class="stack"><thead><tr><th>${T("Mod")}</th><th class="r">${T("Rozmiar")}</th><th>${T("Stan")}</th><th class="r"></th></tr></thead><tbody id="modRows"></tbody></table></div></div>`;
+    renderModRows();
+  } else if (modTab === "extra") {
+    body.innerHTML = `<div class="card" id="modDrop"><header><h2>${T("Mody serwera")}</h2><button class="pri" id="modUpBtn" data-min="admin">${ico("up")}${T("Wybierz .jar")}</button><input type="file" id="modUp" accept=".jar" multiple hidden></header>
+      <p class="desc">${T("Własne pliki .jar. Trafiają na serwer przy każdej przebudowie i aktualizacji.")} ${T("Do graczy nie trafiają: dodatki klienta są na stronie Paczka klienta.")} ${T("Przeciągnij tu plik .jar albo wybierz go z dysku.")}</p>
+      <div class="tw"><table><tbody>${M.extra.map(m => `<tr><td class="mono" style="font-size:13px">${esc(m.name)}</td><td class="r faint">${bytes(m.size_kb * 1024)}</td><td class="act" data-min="admin"><button class="sm danger" data-mod="remove" data-v="${esc(m.name)}">${T("Usuń")}</button></td></tr>`).join("") || `<tr><td class="faint">${T("Brak modów manualnych")}</td></tr>`}</tbody></table></div></div>`;
+  } else {
+    const st = m => m.synced ? `<span class="tag ok">${T("zgodny z serwerem")}</span>` : `<span class="tag warn">${T("zastosuje się przy przebudowie")}</span>`;
+    body.innerHTML = `<div class="card"><header><h2>${T("Configi manualne")}</h2><button class="pri" id="cfgAdd">${ico("plus")}${T("Dodaj config")}</button></header>
+      <p class="desc">${T("Configi z tej listy są Twoje: przetrwają każdą aktualizację GTNH. Edytujesz je normalnie, zmiany od razu trafiają na serwer.")}</p>
+      <div class="tw"><table class="stack"><thead><tr><th>${T("Config")}</th><th>${T("Stan")}</th><th>${T("Zmieniony")}</th><th class="r"></th></tr></thead><tbody>${C.manual.map(m => `<tr><td class="mono" style="font-size:13px">${esc(m.path)}${m.in_pack ? "" : ` <span class="tag">${T("własny plik")}</span>`}</td><td>${st(m)}</td><td class="faint">${when(m.mtime)}</td><td class="act"><button class="sm" data-cedit="${esc(m.path)}">${ico("edit")}${T("Edytuj")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-crm="${esc(m.path)}" data-pack="${m.in_pack ? 1 : ""}">${ico("trash")}</button></td></tr>`).join("") || `<tr><td colspan="4" class="faint">${T("Brak configów manualnych. Dodaj config, który chcesz zmienić na stałe.")}</td></tr>`}</tbody></table></div></div>`
+      + (C.changed.length ? `<div class="card"><header><h2>${T("Zmienione na serwerze")}</h2><button id="cfgKeepAll">${T("Zachowaj wszystkie")}</button></header><p class="desc">${T("Te pliki zmieniły się od pierwszego startu tej wersji, ale nie są manualne: aktualizacja je nadpisze.")}</p>
+        <div class="tw"><table><tbody>${C.changed.map(c => `<tr><td class="mono" style="font-size:13px">${esc(c.path)}${c.new ? ` <span class="tag">${T("nowy")}</span>` : ""}</td><td class="act"><button class="sm" data-cview="${esc(c.path)}">${ico("edit")}</button><button class="sm pri" data-ckeep="${esc(c.path)}">${T("Zachowaj")}</button></td></tr>`).join("")}</tbody></table></div></div>` : "");
+  }
+}
+function renderModRows() {
+  const f = ($("#modFilter")?.value || "").toLowerCase();
+  $("#modRows").innerHTML = M.pack.filter(m => !f || m.name.toLowerCase().includes(f)).map(m => `<tr><td class="mono" style="font-size:13px">${esc(m.name)}</td><td class="r faint">${bytes(m.size_kb * 1024)}</td><td>${m.disabled_by ? `<span class="tag warn">${T("wyłączony")}</span>` : `<span class="tag ok">${T("aktywny")}</span>`}</td><td class="act" data-min="admin">${m.disabled_by ? `<button class="sm" data-mod="enable" data-v="${esc(m.disabled_by)}">${T("Włącz")}</button>` : `<button class="sm" data-mod="disable" data-v="${esc(m.file)}">${T("Wyłącz")}</button>`}</td></tr>`).join("") || `<tr><td class="faint">${T("Brak modów")}</td></tr>`;
+}
+async function modOp(op, value) {
+  if (op === "remove" && !await ask({title: T("Usunąć {0}?", value), ok: "Usuń", danger: true})) return;
+  try { const r = await api("/api/mods", {op, value}); localStorage.setItem("gtnh-mods-dirty", "1"); const w = (r.output || "").split("\n").find(l => l.startsWith("!")); if (w) toast(w.slice(1).trim(), true); loadMods(); } catch (e) { fail(e); }
+}
+async function modUpload(files) {
+  for (const f of files) {
+    try { const r = await api("/api/mods/upload?name=" + encodeURIComponent(f.name), f, "PUT"); localStorage.setItem("gtnh-mods-dirty", "1"); toast(T("Dodano {0}", f.name)); const w = (r.output || "").split("\n").find(l => l.startsWith("!")); if (w) toast(w.slice(1).trim(), true); }
+    catch (e) { fail(e); }
+  }
+  loadMods();
+}
+async function cfgPick() {
+  const extra = `<input id="cfgQ" placeholder="${esc(T("Wpisz fragment nazwy, np. gregtech"))}" autocomplete="off"><div class="pick" id="cfgRes"></div>`;
+  const pr = ask({title: T("Dodaj config manualny"), ok: null, wide: true, extra});
+  const search = async () => {
+    const r = await api("/api/configs/search?q=" + encodeURIComponent($("#cfgQ").value)).catch(() => []);
+    $("#cfgRes").innerHTML = r.map(p => `<button type="button" data-cpick="${esc(p)}">${esc(p)}</button>`).join("") || `<span class="faint">${T("Nic nie znaleziono")}</span>`;
+  };
+  let tmo; $("#cfgQ").oninput = () => { clearTimeout(tmo); tmo = setTimeout(search, 200); }; $("#cfgQ").focus(); search();
+  $("#cfgRes").onclick = async e => {
+    const b = e.target.closest("[data-cpick]"); if (!b) return;
+    ask.close(null);
+    try { await api("/api/configs", {op: "add", path: b.dataset.cpick}); toast(T("{0} jest teraz manualny", b.dataset.cpick)); openEditor("server/" + b.dataset.cpick, loadMods); } catch (err) { fail(err); }
+  };
+  await pr;
+}
+$("#p-mods").addEventListener("click", async e => {
+  const b = e.target.closest("[data-mod]"); if (b) return modOp(b.dataset.mod, b.dataset.v);
+  if (e.target.closest("#modUpBtn")) $("#modUp").click();
+  if (e.target.closest("#cfgAdd")) return cfgPick();
+  const ed = e.target.closest("[data-cedit],[data-cview]"); if (ed) return openEditor("server/" + (ed.dataset.cedit || ed.dataset.cview), loadMods);
+  const k = e.target.closest("[data-ckeep]");
+  if (k) { try { await api("/api/configs", {op: "add", path: k.dataset.ckeep}); toast(T("{0} jest teraz manualny", k.dataset.ckeep)); loadMods(); } catch (err) { fail(err); } }
+  if (e.target.closest("#cfgKeepAll")) { try { await api("/api/configs", {op: "add-all"}); loadMods(); } catch (err) { fail(err); } }
+  const rm = e.target.closest("[data-crm]");
+  if (rm && await ask({title: T("Przestać traktować {0} jako manualny?", rm.dataset.crm), text: rm.dataset.pack ? T("Plik na serwerze wróci do wersji z paczki GTNH.") : "", ok: rm.dataset.pack ? "Przywróć z paczki" : "Usuń", danger: true})) {
+    try { await api("/api/configs", {op: "remove", path: rm.dataset.crm, revert: true}); loadMods(); } catch (err) { fail(err); }
+  }
+});
+$("#p-mods").addEventListener("input", e => { if (e.target.id === "modFilter") renderModRows(); });
+$("#p-mods").addEventListener("change", e => { if (e.target.id === "modUp") { modUpload([...e.target.files]); e.target.value = ""; } });
+$("#p-mods").addEventListener("dragover", e => { if (modTab === "extra" && can("admin")) e.preventDefault(); });
+$("#p-mods").addEventListener("drop", e => { if (modTab === "extra") { e.preventDefault(); modUpload([...e.dataTransfer.files].filter(f => f.name.endsWith(".jar"))); } });
+
+/* ================= paczka klienta (Prism + packwiz) ================= */
+let PZ = null;
+const PZ_DIRS = [["mods", "Mody (.jar)"], ["resourcepacks", "Resource packi (.zip)"], ["shaderpacks", "Shadery (.zip)"], ["config", "Configi"]];
+async function loadClient() {
+  try { PZ = await api("/api/prism"); renderClient(); } catch (e) { fail(e); }
+}
+function renderClient() {
+  const body = $("#clientBody"), b = PZ.built, adm = can("admin"), s = PZ.settings || {}, d = PZ.defaults || {};
+  const row = (l, v, hint) => `<div class="set"><div class="l"><b>${T(l)}</b>${hint ? `<small>${T(hint)}</small>` : ""}</div><div class="c">${v}</div></div>`;
+  let ban = "";
+  if (adm && b && b.version !== PZ.version) ban = `<div class="banner"><p>${T("<b>Serwer ma GTNH {0}, a paczka {1}.</b> Zbuduj ją ponownie, żeby gracze dostali nową wersję przy następnym starcie gry.", esc(PZ.version), esc(b.version))}</p><button class="pri" data-pz="build">${T("Zbuduj teraz")}</button></div>`;
+  else if (adm && PZ.stale) ban = `<div class="banner"><p>${T("<b>Zmiany czekają na zbudowanie.</b> Gracze dostaną je przy następnym starcie gry.")}</p><button class="pri" data-pz="build">${T("Zbuduj teraz")}</button></div>`;
+  const pill = !b ? `<span class="pill">${T("niezbudowana")}</span>` : PZ.stale || b.version !== PZ.version ? `<span class="pill warn">${T("nieaktualna")}</span>` : `<span class="pill ok">${T("aktualna")}</span>`;
+  const head = pill + (adm ? `<button class="${b ? "" : "pri"}" data-pz="build">${ico("rot")}${T(b ? "Zbuduj ponownie" : "Zbuduj paczkę")}</button>` : "")
+    + (b ? `<a class="btn" href="/api/prism/download" download>${ico("down")}${T("Pobierz zip")}</a>` : "");
+  let st;
+  if (!b) st = `<p class="desc">${T("Paczka nie jest jeszcze zbudowana. Pierwsza budowa pobierze klienta GTNH {0} (ok. 700 MB) i potrwa kilka minut.", esc(PZ.version || "—"))}</p>`;
+  else st = `<div class="sets">${row("Link do importu", `<input id="pzUrl" readonly value="${esc(PZ.boot_url || "")}" class="mono" style="font-size:12.5px"><button class="sm" data-pz="copy" title="${esc(T("Kopiuj"))}">${ico("copy")}</button>`, PZ.public ? "Publiczny: ten sam link jest na stronie logowania." : "Link z tajnym tokenem. Prism Launcher → Dodaj instancję → Importuj → wklej link.")}
+      ${row("Wersja GTNH", esc(b.version))}${row("Zbudowana", when(b.built))}
+      ${row("Synchronizowane pliki", T("{0} plików · {1}", b.count, bytes(b.total)))}
+      ${row("Instancja startowa z", when(b.boot_changed), "Gracze, którzy zaimportowali paczkę wcześniej, muszą zaimportować ją ponownie.")}
+      ${b.replaced.length ? row("Podmienione mody z paczki", b.replaced.map(([a, c]) => `<span class="mono" style="font-size:12.5px">${esc(a)} → ${esc(c)}</span>`).join("<br>")) : ""}</div>`;
+  let h = ban + `<div class="card"><header><h2>${T("Paczka klienta")}</h2>${head}</header>
+    <p class="desc">${T("Oficjalny klient GTNH w wersji serwera plus Twoje dodatki poniżej. Gracz importuje paczkę raz, a przy każdym starcie gry Prism sam ją synchronizuje (packwiz): dodane, usunięte i podmienione pliki, także po aktualizacji GTNH.")}</p>${st}</div>`;
+  if (!adm) { body.innerHTML = h; return; }
+  const items = PZ_DIRS.flatMap(([dd]) => (PZ.extras[dd] || []).map(x => ({...x, dir: dd})));
+  h += `<div class="card" id="pzDrop"><header><h2>${T("Dodatki klienta")}</h2><select id="pzDir" style="width:auto">${PZ_DIRS.map(([k, n]) => `<option value="${k}">${T(n)}</option>`).join("")}</select><button class="pri" id="pzUpBtn">${ico("up")}${T("Wybierz pliki")}</button><input type="file" id="pzUp" multiple hidden></header>
+    <p class="desc">${T("Mody, resource packi, shadery i configi tylko dla graczy. Nigdy nie trafiają na serwer, a mody serwera nie trafiają do paczki: mod potrzebny po obu stronach wgraj w obu miejscach. Mod o tej samej nazwie co mod z paczki GTNH zastępuje go. Configi edytujesz też w Plikach: overlay/client/config.")}</p>
+    <div class="tw"><table><tbody>${items.map(x => `<tr><td style="width:1%"><span class="tag">${esc(x.dir)}</span></td><td class="mono" style="font-size:13px">${esc(x.name)}${x.replaces ? ` <span class="tag acc">${T("zastępuje {0}", esc(x.replaces))}</span>` : ""}</td><td class="r faint">${bytes(x.size_kb * 1024)}</td><td class="act"><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-pzdel="${esc(x.dir + "/" + x.name)}">${ico("trash")}</button></td></tr>`).join("") || `<tr><td class="faint">${T("Brak dodatków. Paczka to czysty klient GTNH.")}</td></tr>`}</tbody></table></div></div>`;
+  const inp = (k, ph) => `<input id="pz-${k}" value="${esc(s[k] ?? "")}" placeholder="${esc(ph ?? "")}" autocomplete="off">`;
+  h += `<div class="card"><header><h2>${T("Ustawienia paczki")}</h2><button class="pri" data-pz="save">${ico("save")}${T("Zapisz")}</button></header>
+    <div class="sets">${row("Publiczne pobieranie paczki", `<input type="checkbox" class="tg" id="pz-public" ${s.public ? "checked" : ""}>`, "Przycisk pobierania na stronie logowania, bez konta. Przez reverse proxy (np. NPM) paczka będzie dostępna z internetu. Pamiętaj o licencjach modów.")}
+    ${row("Nazwa instancji", inp("name", d.name))}${row("Nazwa serwera na liście", inp("server_name", d.server_name))}
+    ${row("Adres serwera", inp("server_addr", d.server_addr), "Tak gracze łączą się z grą, np. mc.example.pl albo IP:port.")}
+    ${row("Adres panelu dla graczy", inp("base_url", d.base_url), "Pod tym adresem Prism pobiera mody. Musi być osiągalny dla graczy, np. https://mc.example.pl przez reverse proxy.")}
+    ${row("Pamięć gry (MB)", `<input id="pz-mem_min" value="${esc(s.mem_min)}" inputmode="numeric" style="width:90px"><span class="faint">–</span><input id="pz-mem_max" value="${esc(s.mem_max)}" inputmode="numeric" style="width:90px">`, "GTNH zaleca 6–8 GB.")}
+    ${row("Java", `<select id="pz-java"><option value="17" ${s.java === "17" ? "selected" : ""}>${T("Java 17+ (zalecane)")}</option><option value="8" ${s.java === "8" ? "selected" : ""}>Java 8</option></select>`)}
+    ${row("Dołącz do serwera po starcie", `<input type="checkbox" class="tg" id="pz-join" ${s.join ? "checked" : ""}>`)}
+    ${row("Link z tokenem", `<button class="danger" data-pz="token">${T("Unieważnij link")}</button>`, "Działa zawsze, także przy wyłączonym publicznym pobieraniu. Unieważnienie wymaga ponownego importu u graczy, którzy go używają.")}</div></div>`;
+  body.innerHTML = h;
+}
+async function prismSave() {
+  const v = k => $("#pz-" + k)?.value ?? "";
+  const settings = {name: v("name"), server_name: v("server_name"), server_addr: v("server_addr"), base_url: v("base_url"),
+    mem_min: +v("mem_min"), mem_max: +v("mem_max"), java: v("java"), join: $("#pz-join").checked, public: $("#pz-public").checked};
+  try { await api("/api/prism", {op: "save", settings}); toast(T("Zapisano")); loadClient(); } catch (e) { fail(e); }
+}
+async function prismUpload(files) {
+  const dir = $("#pzDir")?.value || "mods";
+  for (const f of files) {
+    try { await api(`/api/prism/upload?dir=${dir}&name=${encodeURIComponent(f.name)}`, f, "PUT"); toast(T("Dodano {0}", f.name)); } catch (e) { fail(e); }
+  }
+  loadClient();
+}
+$("#clientBody").addEventListener("click", async e => {
+  if (e.target.closest("#pzUpBtn")) return $("#pzUp").click();
+  const b = e.target.closest("[data-pz],[data-pzdel]"); if (!b) return;
+  const op = b.dataset.pz;
+  if (b.dataset.pzdel) {
+    if (!await ask({title: T("Usunąć {0}?", b.dataset.pzdel), ok: "Usuń", danger: true})) return;
+    try { await api("/api/prism", {op: "delete", path: b.dataset.pzdel}); loadClient(); } catch (err) { fail(err); }
+  } else if (op === "build") {
+    try { await api("/api/prism", {op: "build"}); dockClosed = false; dockOpen = true; pollJob(); } catch (err) { fail(err); }
+  } else if (op === "save") prismSave();
+  else if (op === "token") {
+    if (!await ask({title: T("Unieważnić link?"), text: T("Instancje zaimportowane z linku z tokenem przestaną się synchronizować. Po zbudowaniu gracze muszą zaimportować paczkę ponownie."), ok: "Unieważnij", danger: true})) return;
+    try { await api("/api/prism", {op: "token"}); toast(T("Nowy link: zbuduj paczkę ponownie")); loadClient(); } catch (err) { fail(err); }
+  } else if (op === "copy") {
+    const i = $("#pzUrl"); i.select();
+    try { await navigator.clipboard.writeText(i.value); } catch (_) { document.execCommand("copy"); }
+    toast(T("Skopiowano"));
+  }
+});
+$("#clientBody").addEventListener("change", e => { if (e.target.id === "pzUp") { prismUpload([...e.target.files]); e.target.value = ""; } });
+$("#p-client").addEventListener("dragover", e => { if (can("admin")) e.preventDefault(); });
+$("#p-client").addEventListener("drop", e => { if (can("admin")) { e.preventDefault(); prismUpload([...e.dataTransfer.files]); } });
+async function loginClientBox() {
+  const box = $("#clientDl");
+  try {
+    const r = await fetch("/client/info", {cache: "no-store"});
+    if (!r.ok) { box.hidden = true; return; }
+    const i = await r.json(), url = new URL(i.url, location.href).href;
+    box.innerHTML = `<div class="row" style="justify-content:space-between;gap:12px"><div><b>${T("Paczka klienta")}</b><div class="faint" style="font-size:13px">${esc(i.name)} · GTNH ${esc(i.version)}</div></div><a class="btn pri" href="${esc(i.url)}" download>${ico("down")}${T("Pobierz")}</a></div>
+      <ol class="dim" style="margin:0;padding-left:18px;font-size:13.5px;display:grid;gap:4px"><li>${T("Zainstaluj Prism Launcher (prismlauncher.org).")}</li><li>${T("Dodaj instancję → Importuj → wklej link albo wskaż pobrany plik.")}</li><li>${T("Uruchom. Mody pobiorą się same i będą aktualizowane przy każdym starcie.")}</li></ol>
+      <div class="row" style="gap:6px"><input readonly value="${esc(url)}" class="mono" style="font-size:12px;flex:1" onclick="this.select()"></div>`;
+    box.hidden = false;
+  } catch (_) { box.hidden = true; }
+}
+
+/* ================= backups ================= */
+const RS_PRESETS = [["*-*-* 04:30", "codziennie 4:30"], ["*-*-* 04,16:30", "2× dziennie"], ["Mon *-*-* 04:30", "w poniedziałki"], ["off", "wyłącz"]];
+let SU = null, SUv = {};
+async function loadBackups() {
+  let sch, conf;
+  try { [SU, sch, conf] = await Promise.all([api("/api/subackups"), api("/api/schedule"), can("admin") ? api("/api/gtnhconf") : {values: {}}]); } catch (e) { return fail(e); }
+  const f = Object.fromEntries(SU.fields.map(x => [x.key, x.value])), enabled = f.enable_backups === "true";
+  let ban = "";
+  if (SU.gtnh_timer.enabled && can("admin")) ban += `<div class="banner"><p>${T("<b>Backupy robi też gtnh</b> ({0}). Backupy świata robi ServerUtilities, więc to podwójny zapis na dysk.", esc(SU.gtnh_timer.spec))}</p><button id="gtnhTimerOff">${T("Wyłącz backupy gtnh")}</button></div>`;
+  if (SU.exists && !enabled) ban += `<div class="banner"><p>${T("<b>Backupy ServerUtilities są wyłączone.</b> Włącz je w ustawieniach poniżej.")}</p></div>`;
+  $("#bkBanner").innerHTML = ban;
+  const total = SU.backups.reduce((a, b) => a + b.size_mb, 0), last = SU.backups[0];
+  const k = (t, v, s) => `<div class="kpi"><div class="k">${esc(T(t))}</div><div class="v ${String(v).length > 8 ? "sm" : ""}">${v}</div><div class="s">${s}</div></div>`;
+  $("#bkKpi").innerHTML = k("Backupów", SU.backups.length, esc(f.backups_to_keep ? `max ${f.backups_to_keep}` : "")) + k("Zajmują", mb(total), T("na dysku")) + k("Ostatni", last ? when(last.mtime) : "—", "ServerUtilities") + k("Co ile", f.backup_timer ? T("co {0} h", esc(f.backup_timer)) : "—", T(enabled ? "włączony" : "wyłączony"));
+  $("#bkFolder").textContent = SU.folder || "";
+  $("#bkList").innerHTML = SU.backups.length ? SU.backups.map(b => `<tr><td><b>${when(b.mtime)}</b></td><td class="mono faint" style="font-size:12.5px">${esc(b.name)}</td><td class="r">${mb(b.size_mb)}</td>
+    <td class="act" data-min="admin"><a class="btn sm icon ghost" style="min-height:32px" title="${esc(T("Pobierz"))}" href="/api/subackups/download?name=${encodeURIComponent(b.name)}">${ico("down")}</a><button class="sm" data-sur="${esc(b.name)}">${T("Przywróć")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-sud="${esc(b.name)}">${ico("trash")}</button></td></tr>`).join("")
+    : `<tr><td colspan="4" class="faint">${T("Brak backupów. ServerUtilities zrobi pierwszy według harmonogramu albo po kliknięciu „Backup teraz”.")}</td></tr>`;
+  SUv = {...f};
+  const suRow = x => {
+    const type = x.type === "B" ? BOOL : x.type === "S" ? TXT : NUM, id = `su-${x.key}`;
+    const ctl = type === BOOL ? `<input type="checkbox" class="tg" id="${id}" data-su="${esc(x.key)}" ${x.value === "true" ? "checked" : ""}>` : `<input id="${id}" data-su="${esc(x.key)}" value="${esc(x.value)}" ${type === NUM ? 'inputmode="decimal"' : ""} autocomplete="off">`;
+    return `<div class="set"><div class="l"><b>${esc(T(x.label))}</b>${x.hint && lang === "en" ? `<small>${esc(x.hint)}</small>` : ""}<small class="mono faint" style="font-size:11.5px">${esc(x.key)}</small></div><div class="c">${ctl}</div></div>`;
+  };
+  $("#suCard").innerHTML = `<header><h2>${T("Ustawienia ServerUtilities")}</h2><button class="pri sm" id="suSave" disabled>${ico("save")}${T("Zapisz ustawienia")}</button></header><p class="desc">${T("Sekcja backups w serverutilities/serverutilities.cfg. Działa po restarcie serwera.")}</p>`
+    + (SU.exists && SU.fields.length ? `<div class="sets">${SU.fields.map(suRow).join("")}</div>` : `<div class="empty">${T("Plik serverutilities.cfg pojawi się po pierwszym starcie serwera.")}</div>`);
+  const rs = sch.restart;
+  $("#rsCard").innerHTML = `<header><h2>${T("Automatyczny restart")}</h2><span class="pill ${rs.enabled ? "ok" : ""}">${T(rs.enabled ? "włączony" : "wyłączony")}</span></header><p class="desc">${T("Restart z ostrzeżeniem graczy. Pomaga na wycieki pamięci w dużych paczkach.")}</p>
+    <dl class="kv"><dt>${T("Kiedy")}</dt><dd class="mono">${esc(rs.enabled ? rs.spec : "—")}</dd><dt>${T("Następny")}</dt><dd>${esc(rs.next || "—")}</dd></dl>
+    <div class="chips">${RS_PRESETS.map(([s, n]) => `<button class="sm" data-rs="${esc(s)}">${T(n)}</button>`).join("")}<button class="sm" data-rs="">${T("własny…")}</button></div>
+    <div class="sets"><div class="set"><div class="l"><b>${T("Ostrzeżenia (sekundy przed)")}</b><small>${T("np. 300 60 30 10 5")}</small></div><div class="c"><input data-bk="RESTART_WARN" value="${esc(conf.values.RESTART_WARN || "")}" autocomplete="off"></div></div></div>`;
+  $("#gbList").innerHTML = SU.gtnh.length ? SU.gtnh.map(b => `<tr><td><b>${when(b.mtime)}</b></td><td>${esc(b.version)}</td><td><span class="tag ${b.tag === "update" ? "warn" : b.tag === "manual" ? "acc" : ""}">${esc(b.tag)}</span></td><td class="r">${mb(b.size_mb)}</td>
+    <td class="act" data-min="admin"><a class="btn sm icon ghost" style="min-height:32px" title="${esc(T("Pobierz"))}" href="/api/backups/download?name=${encodeURIComponent(b.name)}">${ico("down")}</a><button class="sm" data-gbr="${esc(b.name)}">${T("Przywróć")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-gbd="${esc(b.name)}">${ico("trash")}</button></td></tr>`).join("")
+    : `<tr><td colspan="5" class="faint">${T("Brak pełnych kopii.")}</td></tr>`;
+}
+const confirmWord = async (title, text) => { const n = await ask({title, text, input: "", ok: "Przywróć", danger: true}); if (n === null) return false; if (n.trim().toUpperCase() === T("PRZYWRÓĆ")) return true; toast(T("Nie potwierdzono — anulowano"), true); return false; };
+$("#p-backups").addEventListener("click", async e => {
+  if (e.target.closest("#gtnhTimerOff")) { try { await api("/api/schedule", {what: "backup", spec: "off"}); toast(T("Backupy gtnh wyłączone")); loadBackups(); } catch (err) { fail(err); } return; }
+  if (e.target.closest("#suSave")) {
+    const ch = Object.fromEntries(Object.entries(SUv).filter(([k, v]) => SU.fields.find(x => x.key === k)?.value !== v));
+    try { await api("/api/subackups/config", {set: ch}); toast(T("Zapisano. Zmiany zadziałają po restarcie serwera.")); loadBackups(); } catch (err) { fail(err); }
+    return;
+  }
+  const rs = e.target.closest("[data-rs]");
+  if (rs) {
+    let spec = rs.dataset.rs;
+    if (!spec) { spec = await ask({title: T("Własny harmonogram"), text: T("Format systemd OnCalendar, np. *-*-* 03:00, daily, Mon *-*-* 03:00 albo off."), input: "*-*-* 04:30", ok: "Ustaw"}); if (!spec) return; }
+    try { await api("/api/schedule", {what: "restart", spec}); toast(T("Harmonogram zapisany")); loadBackups(); } catch (err) { fail(err); }
+  }
+  const r = e.target.closest("[data-sur]");
+  if (r && await confirmWord(T("Przywrócić świat z backupu?"), T("{0}\n\nSerwer zostanie zatrzymany (z ostrzeżeniem graczy), obecny świat zostanie odłożony na bok, a potem serwer wystartuje z backupu.\n\nWpisz PRZYWRÓĆ, żeby potwierdzić.", r.dataset.sur))) { dockOpen = true; act("su-restore", r.dataset.sur, true); }
+  const g = e.target.closest("[data-gbr]");
+  if (g && await confirmWord(T("Przywrócić pełną kopię?"), T("{0}\n\nSerwer zostanie zatrzymany, obecny stan odłożony jako server.pre-restore-*, a serwer wystartuje z kopii.\n\nWpisz PRZYWRÓĆ, żeby potwierdzić.", g.dataset.gbr))) { dockOpen = true; act("restore", g.dataset.gbr, true); }
+  const d = e.target.closest("[data-sud],[data-gbd]");
+  if (d && await ask({title: T("Usunąć backup?"), text: d.dataset.sud || d.dataset.gbd, ok: "Usuń", danger: true})) {
+    try { await api(d.dataset.sud ? "/api/subackups/delete" : "/api/backups/delete", {name: d.dataset.sud || d.dataset.gbd}); toast(T("Usunięto")); loadBackups(); } catch (err) { fail(err); }
+  }
+});
+$("#p-backups").addEventListener("input", e => {
+  const k = e.target.dataset.su; if (!k) return;
+  SUv[k] = e.target.type === "checkbox" ? String(e.target.checked) : e.target.value.trim();
+  $("#suSave").disabled = !SU.fields.some(x => SUv[x.key] !== x.value);
+});
+$("#p-backups").addEventListener("change", async e => {
+  if (e.target.dataset.su) return e.target.dispatchEvent(new Event("input", {bubbles: true}));
+  const k = e.target.dataset.bk; if (!k) return;
+  try { await api("/api/gtnhconf", {set: {[k]: e.target.value.trim()}}); toast(T("Zapisano {0}", k)); } catch (err) { fail(err); }
+});
+
+/* ================= account & users ================= */
+function renderWho() { const r = $("#whoRole"); r.className = "role " + ME.role; r.textContent = T(ROLE_NAMES[ME.role] || ME.role); }
+const pwFields = () => `<div class="grid" style="gap:10px"><input type="password" id="pwOld" placeholder="${esc(T("Obecne hasło"))}" autocomplete="current-password"><input type="password" id="pwNew" placeholder="${esc(T("Nowe hasło (min. 10 znaków)"))}" autocomplete="new-password"><input type="password" id="pwNew2" placeholder="${esc(T("Powtórz nowe hasło"))}" autocomplete="new-password"></div>`;
+$("#myPw").onclick = async () => {
+  const pr = ask({title: T("Zmień hasło"), text: T("Inne zalogowane sesje tego konta zostaną wylogowane."), ok: "Zmień hasło", extra: pwFields()});
+  const old = $("#pwOld"), n1 = $("#pwNew"), n2 = $("#pwNew2"); old.focus();
+  if (!await pr) return;
+  if (n1.value !== n2.value) return toast(T("Hasła się różnią"), true);
+  try { await api("/api/account/password", {old_password: old.value, password: n1.value}); toast(T("Hasło zmienione")); } catch (e) { fail(e); }
+};
+const roleSel = (u, cur) => `<select data-urole="${esc(u)}" style="width:auto;min-height:32px">${Object.keys(LEVEL).map(r => `<option value="${r}" ${r === cur ? "selected" : ""}>${esc(T(ROLE_NAMES[r]))}</option>`).join("")}</select>`;
+const AUDIT_NAMES = {login: "logowanie", logout: "wylogowanie", action: "akcja", cmd: "komenda", players: "gracze", props: "server.properties", gtnhconf: "gtnh.conf", "jvm/custom": "argumenty JVM",
+  schedule: "harmonogram", mods: "mody", "mods/upload": "wysłanie moda", prism: "instancja Prism", "prism/upload": "dodatek klienta", "prism-download": "pobranie instancji", configs: "configi manualne", "files/write": "zapis pliku", "files/upload": "wysłanie pliku", "files/delete": "usunięcie pliku",
+  "files/rename": "zmiana nazwy", "files/mkdir": "nowy folder", users: "konta", "account/password": "zmiana hasła", "rcon/setup": "włączenie RCON", "subackups/config": "ustawienia backupów",
+  "subackups/delete": "usunięcie backupu", "backups/delete": "usunięcie kopii"};
+async function loadUsers() {
+  let us, au;
+  try { [us, au] = await Promise.all([api("/api/users"), api("/api/audit")]); } catch (e) { return fail(e); }
+  $("#uList").innerHTML = us.map(u => `<tr><td><b>${esc(u.user)}</b>${u.me ? ` <span class="tag acc">${T("Ty")}</span>` : ""}</td><td>${u.me ? `<span class="role ${u.role}">${esc(T(ROLE_NAMES[u.role]))}</span>` : roleSel(u.user, u.role)}</td>
+    <td>${u.disabled ? `<span class="tag warn">${T("wyłączone")}</span>` : `<span class="tag ok">${T("aktywne")}</span>`}${u.sessions ? ` <span class="faint" style="font-size:12.5px">${T("{0} sesji", u.sessions)}</span>` : ""}</td>
+    <td class="faint">${when(u.pw_changed)}</td>
+    <td class="act">${u.me ? "" : `<button class="sm" data-uop="reset" data-u="${esc(u.user)}">${T("Nowe hasło")}</button><button class="sm" data-uop="${u.disabled ? "enable" : "disable"}" data-u="${esc(u.user)}">${T(u.disabled ? "Włącz" : "Wyłącz")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-uop="delete" data-u="${esc(u.user)}">${ico("trash")}</button>`}</td></tr>`).join("");
+  $("#auList").innerHTML = au.length ? au.map(a => `<tr><td class="faint">${when(a.t)}</td><td><b>${esc(a.user || "—")}</b>${a.role ? ` <span class="role ${a.role}">${esc(T(ROLE_NAMES[a.role] || a.role))}</span>` : ""}</td><td class="mono faint" style="font-size:12.5px">${esc(a.ip)}</td><td>${esc(T(AUDIT_NAMES[a.action] || a.action))}</td><td class="mono" style="font-size:12.5px;word-break:break-all">${esc(a.target)}</td><td>${a.ok ? `<span class="tag ok">OK</span>` : `<span class="tag warn">${T("odmowa/błąd")}</span>`}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="faint">${T("Brak wpisów.")}</td></tr>`;
+}
+const showPassword = (user, pw) => ask({title: T("Hasło dla {0}", user), text: T("Przekaż je użytkownikowi. Nie będzie już widoczne."), input: pw, ok: "Gotowe"});
+$("#auRefresh").onclick = loadUsers;
+$("#uAdd").onclick = async () => {
+  const extra = `<div class="grid" style="gap:10px"><input id="nuLogin" placeholder="${esc(T("Login (a–z, 0–9, _ . -)"))}" autocomplete="off" autocapitalize="none"><select id="nuRole">${Object.keys(LEVEL).map(r => `<option value="${r}">${esc(T(ROLE_NAMES[r]))}</option>`).join("")}</select><input type="password" id="nuPw" placeholder="${esc(T("Hasło (puste = wygeneruj)"))}" autocomplete="new-password"></div>`;
+  const pr = ask({title: T("Nowe konto"), ok: "Utwórz", extra});
+  const L = $("#nuLogin"), R = $("#nuRole"), P = $("#nuPw"); L.focus();
+  if (!await pr) return;
+  try { const r = await api("/api/users", {op: "add", user: L.value.trim(), role: R.value, password: P.value}); loadUsers(); if (r.password) showPassword(L.value.trim(), r.password); else toast(T("Konto utworzone")); } catch (e) { fail(e); }
+};
+$("#p-users").addEventListener("change", async e => {
+  const u = e.target.dataset.urole; if (!u) return;
+  try { await api("/api/users", {op: "role", user: u, role: e.target.value}); toast(T("Rola zmieniona")); } catch (err) { fail(err); }
+  loadUsers();
+});
+$("#p-users").addEventListener("click", async e => {
+  const b = e.target.closest("[data-uop]"); if (!b) return;
+  const op = b.dataset.uop, u = b.dataset.u;
+  if (op === "delete" && !await ask({title: T("Usunąć konto {0}?", u), text: T("Tego nie da się cofnąć."), ok: "Usuń", danger: true})) return;
+  if (op === "reset" && !await ask({title: T("Nowe hasło dla {0}?", u), text: T("Obecne hasło przestanie działać, a sesje tego konta zostaną wylogowane."), ok: "Wygeneruj"})) return;
+  try { const r = await api("/api/users", {op, user: u}); loadUsers(); if (r.password) showPassword(u, r.password); } catch (err) { fail(err); }
+});
+
+/* ================= boot ================= */
+let booted = false;
+translateStatic(); buildNav();
+async function boot() {
+  try { ME = await api("/api/me"); } catch (e) { showLogin(); return; }
+  document.body.classList.remove("r-viewer", "r-operator", "r-admin"); document.body.classList.add("r-" + ME.role);
+  $("#whoName").textContent = ME.user; renderWho(); buildNav();
+  if (ME.role !== "admin" && modTab === "cfg") modTab = "pack";
+  $("#login").hidden = true; $("#app").hidden = false;
+  if (!booted) { booted = true; pollStatus(); pollLog(); pollJob(); }
+  route();
+}
+boot();
+}
+</script>
+</body>
+</html>

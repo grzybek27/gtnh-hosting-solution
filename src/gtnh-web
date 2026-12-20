@@ -1,0 +1,2518 @@
+#!/usr/bin/env python3
+# =============================================================================
+#  gtnh-web — panel WWW serwera GT New Horizons (backend + API)
+#
+#  Tylko biblioteka standardowa Pythona 3. Działa jako użytkownik gtnh-web
+#  (grupa gtnh); akcje wymagające roota idą przez `sudo -n gtnh-priv …`
+#  (biała lista), a uruchomiony jako root woła `gtnh` bezpośrednio.
+#  Interfejs: gtnh-web.html obok tego pliku.
+#
+#  Konta: /etc/gtnh/web/users.json (JSON, PBKDF2-SHA256), role viewer/operator/admin.
+#  Zarządzanie z konsoli: gtnh-web --user list|add|passwd|role|disable|enable|del
+#  (zwykle przez `gtnh web user …`). Ustawienia w gtnh.conf: WEB_PORT (8080),
+#  WEB_BIND (0.0.0.0), WEB_TRUST_PROXY (no), WEB_PROXY_FROM (adresy proxy).
+#
+#  TPS i odpowiedzi komend pochodzą z RCON (włączany jednym kliknięciem
+#  w panelu); bez RCON komendy idą przez konsolę serwera (gtnh cmd).
+# =============================================================================
+import collections
+import fnmatch
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+CONF_FILE = os.environ.get("GTNH_CONF", "/etc/gtnh/gtnh.conf")
+PASSWD_FILE = os.environ.get("GTNH_WEB_PASSWD", "/etc/gtnh/web.passwd")  # stare jedno hasło (migracja)
+USERS_FILE = os.environ.get("GTNH_WEB_USERS", "/etc/gtnh/web/users.json")
+CREDS_FILE = os.environ.get("GTNH_WEB_CREDS", "/root/gtnh-web.creds")
+GTNH = os.environ.get("GTNH_BIN", "/opt/gtnh/bin/gtnh")
+GTNH_PRIV = os.environ.get("GTNH_PRIV", "/opt/gtnh/bin/gtnh-priv")
+WEB_USER = os.environ.get("GTNH_WEB_USER", "gtnh-web")  # konto systemowe usługi
+HTML_FILE = os.environ.get("GTNH_WEB_HTML", os.path.join(os.path.dirname(os.path.abspath(__file__)), "gtnh-web.html"))
+UNIT = "gtnh.service"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+MCFMT = re.compile(r"§.")
+NICK = re.compile(r"^[A-Za-z0-9_]{1,16}$")
+BACKUP_NAME = re.compile(r"^gtnh-[\w.+-]+\.tar\.zst$")
+JAR_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}\.jar$", re.ASCII)  # = gtnh-priv
+VERSION_RE = re.compile(r"^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.-]+)?$")
+PROP_KEY = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+CONF_KEYS = ("JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT "
+             "START_TIMEOUT BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE BACKUP_HOOK KEEP_RELEASES "
+             "RESTART_WARN WEB_PORT WEB_BIND JVM_MODE").split()
+DIMS = {0: "Overworld", -1: "Nether", 1: "End"}
+SESSION_TTL = 7 * 86400
+
+
+def load_conf():
+    # Te same wartości domyślne co w src/gtnh (gdy klucza nie ma w gtnh.conf).
+    conf = {"GTNH_HOME": "/opt/gtnh", "WEB_PORT": "8080", "WEB_BIND": "0.0.0.0", "BACKUP_DIR": "",
+            "HEAP": "auto", "GC": "auto", "JAVA_VERSION": "auto", "COMPACT_HEADERS": "auto", "HUGEPAGES": "auto",
+            "JVM_EXTRA": "", "SERVER_ARGS": "nogui", "FML_AUTO_CONFIRM": "no", "STOP_TIMEOUT": "240",
+            "START_TIMEOUT": "1200", "BACKUP_KEEP": "14", "BACKUP_KEEP_UPDATE": "3", "BACKUP_ZSTD_LEVEL": "3",
+            "BACKUP_EXCLUDE": "logs crash-reports backups", "BACKUP_HOOK": "", "KEEP_RELEASES": "2",
+            "RESTART_WARN": "300 60 30 10 5", "JVM_MODE": "pack", "JVM_CUSTOM_FILE": "",
+            "WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}
+    try:
+        with open(CONF_FILE, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", line.strip())
+                if not m:
+                    continue
+                try:
+                    parts = shlex.split(m.group(2), comments=True)
+                except ValueError:
+                    continue
+                conf[m.group(1)] = parts[0] if parts else ""
+    except OSError:
+        pass
+    home = conf["GTNH_HOME"]
+    conf["SERVER_DIR"] = os.path.join(home, "server")
+    conf["STATE"] = os.path.join(home, "state")
+    conf["OVERLAY"] = os.path.join(home, "overlay")
+    conf["BACKUP_DIR"] = conf["BACKUP_DIR"] or os.path.join(home, "backups")
+    conf["JVM_CUSTOM_FILE"] = conf["JVM_CUSTOM_FILE"] or os.path.join(home, "overlay", "jvm-custom.args")
+    return conf
+
+
+CONF = load_conf()
+ROOT = os.path.realpath(CONF["GTNH_HOME"])
+
+
+# ---------------------------------------------------------------- helpers ---
+def run(args, timeout=15):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           errors="replace")
+        return p.returncode, ANSI.sub("", p.stdout + p.stderr)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def gtnh_argv(*args):
+    """Jako root: gtnh bezpośrednio. Inaczej przez mostek sudo z białą listą (gtnh-priv)."""
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return [GTNH, *args]
+    return ["sudo", "-n", GTNH_PRIV, *args]
+
+
+def gtnh(*args, timeout=30):
+    rc, out = run(gtnh_argv(*args), timeout=timeout)
+    if rc == 64 and "gtnh-priv: refused" in out:
+        return rc, "akcja niedozwolona"
+    return rc, out
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def fix_owner(path):
+    """Nowe pliki dostają właściciela katalogu nadrzędnego (serwer działa jako gtnh)."""
+    if not hasattr(os, "chown"):
+        return
+    try:
+        st = os.stat(os.path.dirname(path))
+        os.chown(path, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+
+
+def write_atomic(path, data):
+    old = os.stat(path) if os.path.exists(path) else None
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".gtnh-web-")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data.encode() if isinstance(data, str) else data)
+    if old:
+        os.chmod(tmp, old.st_mode & 0o7777)
+        if hasattr(os, "chown"):
+            try:
+                os.chown(tmp, old.st_uid, old.st_gid)
+            except OSError:
+                pass
+    else:
+        os.chmod(tmp, 0o644)
+        fix_owner(tmp)
+    os.replace(tmp, path)
+
+
+def systemd_show(unit, *props):
+    _, out = run(["systemctl", "show", unit, "-p", ",".join(props)])
+    res = {}
+    for line in out.splitlines():
+        k, _, v = line.partition("=")
+        res[k] = v
+    return res
+
+
+def props_path():
+    return os.path.join(CONF["SERVER_DIR"], "server.properties")
+
+
+def prop_decode(s):
+    """Escape'y Java Properties (\\: \\= \\\\ \\uXXXX \\t \\n) → zwykły tekst."""
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n == "u" and re.match(r"[0-9a-fA-F]{4}", s[i + 2:i + 6]):
+                out.append(chr(int(s[i + 2:i + 6], 16)))
+                i += 6
+                continue
+            out.append({"t": "\t", "n": "\n", "r": "\r", "f": "\f"}.get(n, n))
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def prop_encode(s):
+    """Tekst → wartość server.properties (jak java.util.Properties.store)."""
+    out = []
+    for i, c in enumerate(s):
+        if c == "\\":
+            out.append("\\\\")
+        elif c in ":=#!":
+            out.append("\\" + c)
+        elif c == " " and i == 0:
+            out.append("\\ ")
+        elif ord(c) < 0x20 or ord(c) > 0x7E:
+            out.append("\\u%04X" % ord(c)) if ord(c) <= 0xFFFF else out.append(
+                "".join("\\u%04X" % u for u in struct.unpack(">2H", c.encode("utf-16-be"))))
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def _prop_line(line):
+    if not line or line.lstrip().startswith(("#", "!")) or "=" not in line:
+        return None
+    m = re.match(r"^\s*((?:\\.|[^=:\\])*?)\s*[=:]\s*(.*)$", line)
+    if not m:
+        return None
+    return prop_decode(m.group(1)), prop_decode(m.group(2))
+
+
+def server_props():
+    props = {}
+    for line in read(props_path()).splitlines():
+        kv = _prop_line(line)
+        if kv:
+            props[kv[0]] = kv[1].strip()
+    return props
+
+
+def meminfo():
+    m = {}
+    for line in read("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        try:
+            m[k] = int(v.split()[0]) // 1024
+        except (IndexError, ValueError):
+            pass
+    return m
+
+
+_cpu_last = {}
+
+
+def proc_stats(pid):
+    """RSS w MB i CPU% (100% = jeden rdzeń) od poprzedniego odczytu. Woła tylko kolektor."""
+    stat = read(f"/proc/{pid}/stat")
+    if not stat:
+        return None, None
+    rss = None
+    for line in read(f"/proc/{pid}/status").splitlines():
+        if line.startswith("VmRSS:"):
+            rss = int(line.split()[1]) // 1024
+    fields = stat.rsplit(")", 1)[1].split()
+    ticks = int(fields[11]) + int(fields[12])
+    now = time.monotonic()
+    last = _cpu_last.get(pid)
+    _cpu_last.clear()
+    _cpu_last[pid] = (now, ticks)
+    cpu = None
+    if last and now > last[0]:
+        cpu = round((ticks - last[1]) / os.sysconf("SC_CLK_TCK") / (now - last[0]) * 100, 1)
+    return rss, cpu
+
+
+def jvm_info(pid):
+    """Heap, GC i Java odczytane z linii poleceń działającego procesu."""
+    info = {"heap_mb": None, "gc": None, "java": None}
+    raw = read(f"/proc/{pid}/cmdline") if pid else ""
+    args = raw.split("\x00")
+    for a in args:
+        m = re.match(r"-Xmx(\d+)([kKmMgG])$", a)
+        if m:
+            n = int(m.group(1))
+            info["heap_mb"] = {"k": n // 1024, "m": n, "g": n * 1024}[m.group(2).lower()]
+        for flag, name in (("UseZGC", "ZGC"), ("UseG1GC", "G1"), ("UseShenandoahGC", "Shenandoah"),
+                           ("UseParallelGC", "Parallel")):
+            if a == f"-XX:+{flag}":
+                info["gc"] = name
+    if args and args[0]:
+        info["java"] = read(os.path.join(os.path.dirname(os.path.dirname(args[0])), ".release_name")).strip() or None
+    if not info["java"]:
+        jdir = os.path.join(CONF["GTNH_HOME"], "java")
+        try:
+            vers = sorted((d for d in os.listdir(jdir) if d.isdigit()), key=int)
+            if vers:
+                info["java"] = read(os.path.join(jdir, vers[-1], ".release_name")).strip() or f"Java {vers[-1]}"
+        except OSError:
+            pass
+    return info
+
+
+# ----------------------------------------------- Minecraft Server List Ping ---
+def _varint(n):
+    out = b""
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _recv(s, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = s.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("eof")
+        buf += chunk
+    return buf
+
+
+def _read_varint(s):
+    n = shift = 0
+    while True:
+        b = _recv(s, 1)[0]
+        n |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return n
+        shift += 7
+        if shift > 35:
+            raise ValueError("varint")
+
+
+def mc_host():
+    return server_props().get("server-ip") or "127.0.0.1"
+
+
+def ping(port):
+    """Liczba i próbka graczy przez protokół statusu (nie zaśmieca konsoli)."""
+    try:
+        host = mc_host()
+        with socket.create_connection((host, port), timeout=2) as s:
+            s.settimeout(3)
+            h = host.encode()
+            hs = _varint(0) + _varint(5) + _varint(len(h)) + h + struct.pack(">H", port) + _varint(1)
+            s.sendall(_varint(len(hs)) + hs + b"\x01\x00")
+            _read_varint(s)
+            _read_varint(s)
+            data = json.loads(_recv(s, _read_varint(s)))
+            p = data.get("players", {})
+            return {"online": p.get("online", 0), "max": p.get("max", 0),
+                    "names": sorted(x.get("name", "?") for x in p.get("sample", []) or [])}
+    except (OSError, ValueError, ConnectionError):
+        return None
+
+
+# -------------------------------------------------------------------- RCON ---
+class RconOff(Exception):
+    pass
+
+
+class Rcon:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sock = None
+        self.key = None
+        self.seq = 10
+
+    @staticmethod
+    def config():
+        p = server_props()
+        if p.get("enable-rcon") != "true" or not p.get("rcon.password"):
+            return None
+        return (p.get("server-ip") or "127.0.0.1", int(p.get("rcon.port") or 25575), p["rcon.password"])
+
+    def _send(self, pid, ptype, body):
+        payload = struct.pack("<ii", pid, ptype) + body.encode("utf-8") + b"\x00\x00"
+        self.sock.sendall(struct.pack("<i", len(payload)) + payload)
+
+    def _read(self):
+        length = struct.unpack("<i", _recv(self.sock, 4))[0]
+        data = _recv(self.sock, length)
+        pid, ptype = struct.unpack("<ii", data[:8])
+        return pid, ptype, data[8:-2].decode("utf-8", "replace")
+
+    def _close(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = None
+
+    def _connect(self, cfg):
+        self._close()
+        self.sock = socket.create_connection(cfg[:2], timeout=3)
+        self.sock.settimeout(5)
+        self._send(1, 3, cfg[2])
+        pid, _, _ = self._read()
+        if pid == -1:
+            self._close()
+            raise PermissionError("RCON: złe hasło")
+        self.key = cfg
+
+    def cmd(self, command):
+        cfg = self.config()
+        if not cfg:
+            raise RconOff()
+        with self.lock:
+            for attempt in (0, 1):
+                try:
+                    if self.sock is None or self.key != cfg:
+                        self._connect(cfg)
+                    self.seq = self.seq % 100000 + 1
+                    self._send(self.seq, 2, command)
+                    _, _, body = self._read()
+                    while len(body.encode()) >= 4000 and len(body) < 200000:
+                        self.sock.settimeout(0.3)
+                        try:
+                            body += self._read()[2]
+                        except socket.timeout:
+                            break
+                        finally:
+                            self.sock.settimeout(5)
+                    return MCFMT.sub("", body)
+                except PermissionError:
+                    raise
+                except (OSError, ConnectionError, struct.error):
+                    self._close()
+                    if attempt:
+                        raise
+
+
+RCON = Rcon()
+
+
+def server_cmd(command):
+    """Komenda serwera: przez RCON (z odpowiedzią), inaczej przez konsolę."""
+    try:
+        return True, RCON.cmd(command), "rcon"
+    except RconOff:
+        pass
+    except PermissionError as e:
+        return False, str(e), "rcon"
+    except (OSError, ConnectionError, struct.error):
+        pass
+    rc, out = gtnh("cmd", command, timeout=20)
+    return rc == 0, out, "console"
+
+
+TPS_DIM = re.compile(r"Dim\s*(-?\d+)\s*(?:\(([^)]*)\))?\s*:\s*Mean tick time:\s*([\d.]+)\s*ms\.?\s*Mean TPS:\s*([\d.]+)")
+TPS_ALL = re.compile(r"Overall\s*:\s*Mean tick time:\s*([\d.]+)\s*ms\.?\s*Mean TPS:\s*([\d.]+)")
+
+
+def parse_tps(text):
+    dims = [{"id": int(m.group(1)), "name": (m.group(2) or DIMS.get(int(m.group(1))) or f"Wymiar {m.group(1)}"),
+             "mspt": float(m.group(3)), "tps": float(m.group(4))} for m in TPS_DIM.finditer(text)]
+    m = TPS_ALL.search(text)
+    overall = {"mspt": float(m.group(1)), "tps": float(m.group(2))} if m else None
+    return overall, sorted(dims, key=lambda d: -d["mspt"])
+
+
+# ------------------------------------------------------------ metrics loop ---
+class Metrics:
+    """Co 5 s: stan, CPU, RAM, gracze; co 15 s: TPS przez RCON. Godzina historii w pamięci."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.hist = collections.deque(maxlen=720)
+        self.now = {}
+        self.dims = []
+        self.tps_error = None
+        self.n = 0
+
+    def sample(self):
+        sh = systemd_show(UNIT, "ActiveState", "SubState", "MainPID", "ActiveEnterTimestampMonotonic",
+                          "UnitFileState")
+        state = sh.get("ActiveState", "unknown")
+        pid = int(sh.get("MainPID") or 0)
+        props = server_props()
+        port = int(props.get("server-port") or 25565)
+        rss = cpu = None
+        if pid:
+            rss, cpu = proc_stats(pid)
+        players = ping(port) if state == "active" else None
+        tps = mspt = None
+        if players is not None and self.n % 3 == 0:
+            try:
+                overall, dims = parse_tps(RCON.cmd("forge tps"))
+                if overall:
+                    tps, mspt = overall["tps"], overall["mspt"]
+                    with self.lock:
+                        self.dims = dims
+                self.tps_error = None
+            except RconOff:
+                self.tps_error = "rcon-off"
+            except PermissionError:
+                self.tps_error = "rcon-auth"
+            except (OSError, ConnectionError, struct.error):
+                self.tps_error = "rcon-error"
+        if players is None:
+            with self.lock:
+                self.dims = []
+        uptime = None
+        try:
+            since = int(sh.get("ActiveEnterTimestampMonotonic") or 0)
+            if state == "active" and since:
+                uptime = int(time.monotonic() - since / 1e6)
+        except ValueError:
+            pass
+        point = {"t": int(time.time()), "cpu": cpu, "rss": rss,
+                 "players": players["online"] if players else None, "tps": tps, "mspt": mspt}
+        with self.lock:
+            if pid or self.hist:
+                self.hist.append(point)
+            last_tps = next((h for h in reversed(self.hist) if h["tps"] is not None), None)
+            self.now = {"state": state, "ready": players is not None, "pid": pid or None, "uptime": uptime,
+                        "autostart": sh.get("UnitFileState") == "enabled", "rss_mb": rss, "cpu": cpu,
+                        "players": players, "port": port,
+                        "tps": last_tps["tps"] if last_tps and players else None,
+                        "mspt": last_tps["mspt"] if last_tps and players else None}
+        self.n += 1
+
+    def loop(self):
+        while True:
+            try:
+                self.sample()
+            except Exception as e:  # kolektor nie może umrzeć
+                print("metrics:", e, flush=True)
+            time.sleep(5)
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.now), list(self.dims), list(self.hist)
+
+
+METRICS = Metrics()
+
+
+# ------------------------------------------------------------------- data ---
+def status():
+    now, dims, _ = METRICS.snapshot()
+    if not now:
+        METRICS.sample()
+        now, dims, _ = METRICS.snapshot()
+    mem = meminfo()
+    du = shutil.disk_usage(CONF["GTNH_HOME"]) if os.path.isdir(CONF["GTNH_HOME"]) else None
+    backups = su_backups()
+    _, ip = run(["hostname", "-I"])
+    props = server_props()
+    return {**now,
+            "version": read(os.path.join(CONF["STATE"], "version")).strip() or None,
+            "motd": props.get("motd", ""),
+            "address": f"{(ip.split() or ['?'])[0]}:{now.get('port', 25565)}",
+            "cores": os.cpu_count(), "load": os.getloadavg(),
+            "mem_total": mem.get("MemTotal"), "mem_avail": mem.get("MemAvailable"),
+            "swap_used": mem.get("SwapTotal", 0) - mem.get("SwapFree", 0),
+            "disk_total": du.total // 2**20 if du else None, "disk_free": du.free // 2**20 if du else None,
+            "last_backup": backups[0] if backups else None, "backups_count": len(backups),
+            "eula": "eula=true" in read(os.path.join(CONF["SERVER_DIR"], "eula.txt")),
+            "rcon": bool(Rcon.config()), "tps_error": METRICS.tps_error, "dims": dims,
+            "jvm": jvm_info(now.get("pid")), "conf": {k: CONF.get(k) for k in ("HEAP", "GC", "JAVA_VERSION")},
+            "job": JOB.summary(tail=0)}
+
+
+def list_backups():
+    d = CONF["BACKUP_DIR"]
+    out = []
+    try:
+        for name in os.listdir(d):
+            if BACKUP_NAME.match(name):
+                st = os.stat(os.path.join(d, name))
+                m = re.match(r"gtnh-(\d{8}-\d{6})-(.+)-([^-]+)\.tar\.zst$", name)
+                out.append({"name": name, "size_mb": round(st.st_size / 2**20, 1), "mtime": int(st.st_mtime),
+                            "version": m.group(2) if m else "", "tag": m.group(3) if m else ""})
+    except OSError:
+        pass
+    return sorted(out, key=lambda b: b["name"], reverse=True)
+
+
+def json_list(name):
+    try:
+        data = json.loads(read(os.path.join(CONF["SERVER_DIR"], name), "[]"))
+        return data if isinstance(data, list) else []
+    except ValueError:
+        return []
+
+
+def players_data():
+    now, _, _ = METRICS.snapshot()
+    online = (now.get("players") or {}).get("names", [])
+    if now.get("ready"):
+        try:
+            out = RCON.cmd("list")
+            tail = re.split(r"online:?", out, maxsplit=1)
+            if len(tail) == 2:
+                online = sorted(n.strip() for n in re.split(r"[,\n]", tail[1]) if n.strip())
+        except (RconOff, PermissionError, OSError, ConnectionError, struct.error):
+            pass
+    return {"online": online, "count": (now.get("players") or {}).get("online", 0),
+            "max": (now.get("players") or {}).get("max", 0), "running": bool(now.get("ready")),
+            "whitelist_on": server_props().get("white-list", "false") == "true",
+            "whitelist": sorted((x.get("name", "?") for x in json_list("whitelist.json")), key=str.lower),
+            "ops": sorted(({"name": x.get("name", "?"), "level": x.get("level", 4)} for x in json_list("ops.json")),
+                          key=lambda x: x["name"].lower()),
+            "bans": [{"name": x.get("name", "?"), "reason": x.get("reason", ""), "created": x.get("created", ""),
+                      "source": x.get("source", "")} for x in json_list("banned-players.json")]}
+
+
+def logs(cursor, n=400):
+    args = ["journalctl", "-u", UNIT, "-o", "cat", "--no-pager", "-q", "--show-cursor"]
+    args += [f"--after-cursor={cursor}"] if cursor else ["-n", str(n)]
+    _, out = run(args)
+    lines, new_cursor = [], cursor
+    for line in out.splitlines():
+        if line.startswith("-- cursor: "):
+            new_cursor = line[11:]
+        else:
+            lines.append(line)
+    return {"lines": lines[-2000:], "cursor": new_cursor}
+
+
+def props_list():
+    """server.properties jako lista par w kolejności z pliku."""
+    out = []
+    for line in read(props_path()).splitlines():
+        kv = _prop_line(line)
+        if kv:
+            out.append([kv[0], kv[1].strip()])
+    return out
+
+
+def props_save(changes):
+    lines = read(props_path()).splitlines()
+    left = dict(changes)
+    for i, line in enumerate(lines):
+        kv = _prop_line(line)
+        if kv and kv[0] in left:
+            lines[i] = f"{kv[0]}={prop_encode(left.pop(kv[0]))}"
+    lines += [f"{k}={prop_encode(v)}" for k, v in left.items()]
+    write_atomic(props_path(), "\n".join(lines) + "\n")
+
+
+def timer_info(what):
+    sh = systemd_show(f"gtnh-{what}.timer", "ActiveState", "UnitFileState", "NextElapseUSecRealtime",
+                      "TimersCalendar")
+    spec = re.search(r"OnCalendar=([^;]+?)\s*;", sh.get("TimersCalendar", ""))
+    nxt = re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d", sh.get("NextElapseUSecRealtime", ""))
+    return {"enabled": sh.get("ActiveState") == "active", "spec": spec.group(1) if spec else "",
+            "next": nxt.group(0) if nxt and sh.get("ActiveState") == "active" else None}
+
+
+def mods_data():
+    ver = read(os.path.join(CONF["STATE"], "version")).strip()
+    pats = [p.strip() for p in read(os.path.join(CONF["OVERLAY"], "mods-disabled.txt")).splitlines()
+            if p.strip() and not p.lstrip().startswith("#")]
+
+    def jars(d):
+        res = []
+        for base, _, files in os.walk(d):
+            for f in files:
+                if f.endswith(".jar"):
+                    p = os.path.join(base, f)
+                    res.append({"name": os.path.relpath(p, d).replace(os.sep, "/"), "file": f,
+                                "size_kb": os.path.getsize(p) // 1024})
+        return sorted(res, key=lambda x: x["file"].lower())
+
+    pack = jars(os.path.join(CONF["GTNH_HOME"], "releases", ver, "mods")) if ver else []
+    for m in pack:
+        m["disabled_by"] = next((p for p in pats if fnmatch.fnmatch(m["file"].lower(), p.lower())), None)
+    return {"version": ver, "pack": pack, "extra": jars(os.path.join(CONF["OVERLAY"], "mods")), "patterns": pats}
+
+
+# --------------------------------------------------- configi manualne -------
+# "Manualny" config = kopia w overlay/config. Nakłada się po każdej aktualizacji.
+def _sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _ignored(rel):
+    pats = (CONF.get("CONFIG_IGNORE") or "*.cache *.lock *.log *.bak *.tmp *.old").split()
+    return any(fnmatch.fnmatch(os.path.basename(rel), p) for p in pats)
+
+
+def configs_data():
+    srv, ovl = CONF["SERVER_DIR"], CONF["OVERLAY"]
+    ver = read(os.path.join(CONF["STATE"], "version")).strip()
+    pack_cfg = os.path.join(CONF["GTNH_HOME"], "releases", ver, "config") if ver else ""
+    manual = []
+    for base, _, files in os.walk(os.path.join(ovl, "config")):
+        for f in files:
+            p = os.path.join(base, f)
+            rel = "config/" + os.path.relpath(p, os.path.join(ovl, "config")).replace(os.sep, "/")
+            s = os.path.join(srv, rel)
+            manual.append({"path": rel, "size": os.path.getsize(p), "mtime": int(os.path.getmtime(p)),
+                           "in_pack": bool(pack_cfg) and os.path.isfile(os.path.join(pack_cfg, rel[7:])),
+                           "synced": os.path.isfile(s) and _sha(s) == _sha(p)})
+    manual.sort(key=lambda m: m["path"].lower())
+    # Zmienione na serwerze od pierwszego startu tej wersji (jak `gtnh config changes`).
+    changed, base = [], {}
+    for line in read(os.path.join(CONF["STATE"], "config-baseline.sha256")).splitlines():
+        if len(line) > 66:
+            base[line[66:].lstrip("./")] = line[:64]
+    if base:
+        for b, _, files in os.walk(os.path.join(srv, "config")):
+            for f in files:
+                p = os.path.join(b, f)
+                rel = os.path.relpath(p, srv).replace(os.sep, "/")
+                if _ignored(rel) or base.get(rel) == _sha(p):
+                    continue
+                o = os.path.join(ovl, rel)
+                if os.path.isfile(o) and _sha(o) == _sha(p):
+                    continue
+                changed.append({"path": rel, "new": rel not in base})
+    changed.sort(key=lambda m: m["path"].lower())
+    return {"manual": manual, "changed": changed, "baseline": bool(base), "version": ver}
+
+
+def config_search(q):
+    root = os.path.join(CONF["SERVER_DIR"], "config")
+    q = q.lower()
+    out = []
+    for b, _, files in os.walk(root):
+        for f in files:
+            rel = "config/" + os.path.relpath(os.path.join(b, f), root).replace(os.sep, "/")
+            if (not q or q in rel.lower()) and not _ignored(rel):
+                out.append(rel)
+    out.sort(key=str.lower)
+    return out[:200]
+
+
+def cfg_rel(rel):
+    rel = (rel or "").replace("\\", "/").lstrip("/")
+    if not rel.startswith("config/") or ".." in rel.split("/"):
+        raise ApiError(400, "nieprawidłowa ścieżka configu")
+    return rel
+
+
+def copy_owned(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+    fix_owner(dst)
+
+
+# --------------------------------------------- backupy ServerUtilities -------
+SU_LABELS = {
+    "enable_backups": "Włącz backupy", "backups_to_keep": "Ile backupów trzymać", "backup_timer": "Co ile godzin",
+    "compression_level": "Kompresja (0–9)", "backup_folder_path": "Folder backupów", "folder": "Folder backupów",
+    "display_file_size": "Pokazuj rozmiar na czacie", "silent_backup": "Bez komunikatów na czacie", "silent": "Bez komunikatów na czacie",
+    "use_separate_thread": "Pakuj w osobnym wątku", "max_folder_size": "Maks. rozmiar folderu",
+    "only_backup_claimed_chunks": "Tylko zajęte chunki", "need_online_players": "Tylko gdy ktoś gra",
+    "delete_custom_name_backups": "Usuwaj też nazwane backupy", "max_total_size": "Maks. łączny rozmiar",
+}
+
+
+def su_cfg_path():
+    return os.path.join(CONF["SERVER_DIR"], "serverutilities", "serverutilities.cfg")
+
+
+def su_config():
+    """Sekcja backups { … } z serverutilities.cfg: pola z typem Forge i komentarzem."""
+    lines = read(su_cfg_path()).splitlines()
+    fields, inside, depth, comment = [], False, 0, []
+    for line in lines:
+        s = line.strip()
+        if not inside:
+            if re.match(r'^"?backups?"?\s*\{$', s):
+                inside, depth = True, 1
+            continue
+        if s.endswith("{"):
+            depth += 1
+        elif s == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        elif s.startswith("#"):
+            comment.append(s.lstrip("# ").strip())
+        else:
+            m = re.match(r'^([BIDS]):"?([^"=]+)"?=(.*)$', s)
+            if m and depth == 1:
+                key = m.group(2).strip()
+                fields.append({"key": key, "type": m.group(1), "value": m.group(3).strip(),
+                               "label": SU_LABELS.get(key, key.replace("_", " ")),
+                               "hint": " ".join(c for c in comment if c and not c.startswith("Min:") and not c.startswith("Max:"))[:220]})
+            comment = []
+    return fields
+
+
+def su_save(changes):
+    p = su_cfg_path()
+    lines = read(p).splitlines()
+    inside, depth = False, 0
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if not inside:
+            if re.match(r'^"?backups?"?\s*\{$', s):
+                inside, depth = True, 1
+            continue
+        if s.endswith("{"):
+            depth += 1
+        elif s == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        else:
+            m = re.match(r'^(\s*)([BIDS]):("?)([^"=]+)("?)=(.*)$', line)
+            if m and depth == 1 and m.group(4).strip() in changes:
+                v = str(changes[m.group(4).strip()])
+                if "\n" in v or (m.group(2) == "B" and v not in ("true", "false")) or \
+                        (m.group(2) in "ID" and not re.match(r"^-?\d+(\.\d+)?$", v)):
+                    raise ApiError(400, f"nieprawidłowa wartość: {m.group(4)}")
+                lines[i] = f"{m.group(1)}{m.group(2)}:{m.group(3)}{m.group(4)}{m.group(5)}={v}"
+    write_atomic(p, "\n".join(lines) + "\n")
+
+
+def su_folder():
+    f = {x["key"]: x["value"] for x in su_config()}
+    rel = f.get("backup_folder_path") or f.get("folder") or "./backups/"
+    p = rel if os.path.isabs(rel) else os.path.join(CONF["SERVER_DIR"], rel)
+    return os.path.realpath(p)
+
+
+def su_backups():
+    d, out = su_folder(), []
+    if not (d == ROOT or d.startswith(ROOT + os.sep)) or not os.path.isdir(d):
+        return out
+    for b, _, files in os.walk(d):
+        for f in files:
+            if f.lower().endswith(".zip"):
+                p = os.path.join(b, f)
+                st = os.stat(p)
+                out.append({"name": os.path.relpath(p, d).replace(os.sep, "/"), "size_mb": round(st.st_size / 2**20, 1),
+                            "mtime": int(st.st_mtime), "tag": "ServerUtilities"})
+    return sorted(out, key=lambda x: x["mtime"], reverse=True)
+
+
+def su_backup_path(name):
+    d = su_folder()
+    p = os.path.realpath(os.path.join(d, (name or "").replace("\\", "/")))
+    if not p.startswith(d + os.sep) or not p.lower().endswith(".zip") or not os.path.isfile(p):
+        raise ApiError(400, "nie ma takiego backupu")
+    return p
+
+
+def su_restore(name, log):
+    """Zatrzymaj serwer, odłóż obecny świat na bok, rozpakuj backup, uruchom ponownie."""
+    import zipfile
+    src = su_backup_path(name)
+    level = server_props().get("level-name") or "World"
+    srv = CONF["SERVER_DIR"]
+    with zipfile.ZipFile(src) as z:
+        names = z.namelist()
+        lvl = sorted((n for n in names if n.rstrip("/").split("/")[-1] == "level.dat"), key=lambda n: n.count("/"))
+        if not lvl:
+            raise RuntimeError("W archiwum nie ma level.dat — to nie wygląda na backup świata.")
+        prefix = lvl[0][:-len("level.dat")]
+        log(f"Archiwum: {name} ({len(names)} plików, świat w '{prefix or '/'}')")
+        was = METRICS.snapshot()[0].get("state") in ("active", "activating")
+        if was:
+            log("Zatrzymuję serwer (z ostrzeżeniem graczy)…")
+            p = subprocess.Popen(gtnh_argv("stop"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, text=True, errors="replace")
+            for line in p.stdout:
+                log(ANSI.sub("", line.rstrip()))
+            if p.wait():
+                raise RuntimeError("Nie udało się zatrzymać serwera.")
+        world = os.path.join(srv, level)
+        if os.path.exists(world):
+            aside = f"{world}.pre-restore-{time.strftime('%Y%m%d-%H%M%S')}"
+            os.rename(world, aside)
+            log(f"Obecny świat odłożony do {os.path.basename(aside)}")
+        os.makedirs(world)
+        log("Rozpakowuję…")
+        for n in names:
+            if not n.startswith(prefix) or n.endswith("/"):
+                continue
+            dst = os.path.realpath(os.path.join(world, n[len(prefix):]))
+            if not dst.startswith(os.path.realpath(world) + os.sep):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with z.open(n) as fi, open(dst, "wb") as fo:
+                shutil.copyfileobj(fi, fo, 1 << 20)
+    if hasattr(os, "chown"):
+        st = os.stat(srv)
+        for b, dirs, files in os.walk(world):
+            for x in dirs + files:
+                try:
+                    os.chown(os.path.join(b, x), st.st_uid, st.st_gid)
+                except OSError:
+                    pass
+        os.chown(world, st.st_uid, st.st_gid)
+    log("✔ Świat przywrócony.")
+    if was:
+        log("Uruchamiam serwer…")
+        gtnh("start", timeout=60)
+
+
+def su_backup_now(log):
+    log("Wysyłam /backup start do ServerUtilities…")
+    ok, out, _ = server_cmd("backup start")
+    if out.strip():
+        log(out.strip())
+    if not ok:
+        raise RuntimeError("Serwer musi działać, żeby ServerUtilities zrobił backup.")
+    log("✔ ServerUtilities pakuje świat w tle. Nowy plik pojawi się na liście za chwilę.")
+
+
+# ------------------------------------------------------------------- files ---
+FILE_TOPS = ("server", "overlay")  # przeglądarka plików widzi tylko te katalogi
+
+
+def safe_path(rel):
+    p = os.path.realpath(os.path.join(ROOT, (rel or "").replace("\\", "/").lstrip("/")))
+    if p != ROOT and not any(p == os.path.join(ROOT, d) or p.startswith(os.path.join(ROOT, d) + os.sep) for d in FILE_TOPS):
+        raise PermissionError("ścieżka poza katalogami server/ i overlay/")
+    return p
+
+
+def rel_of(p):
+    r = os.path.relpath(p, ROOT).replace(os.sep, "/")
+    return "" if r == "." else r
+
+
+def list_dir(rel):
+    p = safe_path(rel)
+    entries = []
+    with os.scandir(p) as it:
+        for e in it:
+            try:
+                st = e.stat()
+            except OSError:
+                continue
+            if p == ROOT and e.name not in FILE_TOPS:
+                continue
+            entries.append({"name": e.name, "dir": e.is_dir(), "size": st.st_size if not e.is_dir() else None,
+                            "mtime": int(st.st_mtime)})
+            if len(entries) >= 5000:
+                break
+    entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    return {"path": rel_of(p), "entries": entries, "truncated": len(entries) >= 5000}
+
+
+def protected(p):
+    return p == ROOT or os.path.dirname(p) == ROOT
+
+
+# ------------------------------------------------------- instancja Prism ---
+# Instancja Prism/MultiMC dla graczy z automatyczną synchronizacją (packwiz).
+# Gracz importuje mały zip startowy (instance.cfg, mmc-pack.json, patches,
+# packwiz-installer-bootstrap). Przy każdym starcie Prism uruchamia packwiz,
+# który pobiera z panelu .minecraft. Paczka ma tylko dwa źródła: oficjalny
+# klient GTNH w wersji serwera + dodatki z overlay/client/{mods,config,
+# resourcepacks,shaderpacks} (nigdy na serwer; mody serwera z overlay/mods nigdy
+# do klienta). Mod z overlay/client/mods wypiera mod paczki o tym samym kluczu.
+# Pliki paczki idą prosto z zipa w cache, dodatki z migawki w state/prism/out.
+PRISM_URL = "https://downloads.gtnewhorizons.com/Multi_mc_downloads/GT_New_Horizons_{ver}_Java_{java}.zip"
+PRISM_JAVA = {"17": ("17-26", "17-25", "17-21"), "8": ("8",)}
+PACKWIZ_URL = "https://github.com/packwiz/packwiz-installer-bootstrap/releases/latest/download/packwiz-installer-bootstrap.jar"
+PACKWIZ_JAR = "packwiz-installer-bootstrap.jar"
+CLIENT_DIRS = ("mods", "config", "resourcepacks", "shaderpacks")
+CLIENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}$", re.ASCII)
+PRISM_ADDR = re.compile(r"^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$", re.ASCII)
+PRISM_BASE = re.compile(r"^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$", re.ASCII)
+PRISM_STORED = (".jar", ".zip", ".png", ".ogg", ".jpg")
+PRISM_PRESERVE = {"servers.dat", "options.txt", "optionsof.txt", "optionsshaders.txt"}  # ustawienia gracza
+PRISM_DEFAULTS = {"name": "", "java": "17", "server_name": "", "server_addr": "", "join": False,
+                  "mem_min": 4096, "mem_max": 8192, "base_url": "", "token": "", "public": False}
+_PACK_KEYS, _PRISM_ZIP, _PRISM_META = {}, {}, {}
+PRISM_LOCK = threading.Lock()
+
+
+def prism_path(*p):
+    return os.path.join(CONF["STATE"], "prism", *p)
+
+
+def client_path(*p):
+    return os.path.join(CONF["OVERLAY"], "client", *p)
+
+
+def mod_key(name):
+    """Tożsamość moda jak w gtnh (mod_keys): nazwa pliku bez wersji, małe litery."""
+    n = name.rsplit("/", 1)[-1]
+    n = n[:-4] if n.lower().endswith(".jar") else n
+    return re.sub(r"[-_+ ]v?[0-9].*$", "", n).lower()
+
+
+def prism_settings():
+    try:
+        d = json.loads(read(prism_path("settings.json"), "{}"))
+    except ValueError:
+        d = {}
+    s = dict(PRISM_DEFAULTS)
+    if isinstance(d, dict):
+        s.update({k: v for k, v in d.items() if k in PRISM_DEFAULTS})
+    return s
+
+
+def prism_save(s):
+    os.makedirs(prism_path(), exist_ok=True)
+    write_atomic(prism_path("settings.json"), json.dumps(s, indent=1, ensure_ascii=False))
+
+
+def prism_validate(d, old):
+    s = dict(old)
+    for k in ("name", "server_name"):
+        s[k] = re.sub(r"[\x00-\x1f]", "", str(d.get(k, s[k])))[:64].strip()
+    addr = str(d.get("server_addr", s["server_addr"])).strip()
+    if addr and not PRISM_ADDR.match(addr):
+        raise ApiError(400, "nieprawidłowy adres serwera")
+    s["server_addr"] = addr
+    base = str(d.get("base_url", s["base_url"])).strip().rstrip("/")
+    if base and not PRISM_BASE.match(base):
+        raise ApiError(400, "nieprawidłowy adres panelu (http(s)://host[:port])")
+    s["base_url"] = base
+    java = str(d.get("java", s["java"]))
+    if java not in PRISM_JAVA:
+        raise ApiError(400, "nieprawidłowa wersja Javy")
+    s["java"] = java
+    try:
+        lo, hi = int(d.get("mem_min", s["mem_min"])), int(d.get("mem_max", s["mem_max"]))
+    except (TypeError, ValueError):
+        raise ApiError(400, "nieprawidłowa pamięć")
+    if not (1024 <= lo <= hi <= 65536):
+        raise ApiError(400, "nieprawidłowa pamięć")
+    s["mem_min"], s["mem_max"] = lo, hi
+    for k in ("join", "public"):
+        if k in d:
+            s[k] = bool(d[k])
+    return s
+
+
+def prism_defaults(host=""):
+    p = server_props()
+    motd = re.sub(r"§.", "", p.get("motd", "")).strip()
+    ver = read(os.path.join(CONF["STATE"], "version")).strip()
+    port = p.get("server-port", "25565")
+    h = host or (run(["hostname", "-I"])[1].split() or ["localhost"])[0]
+    bare = re.sub(r":\d+$", "", h).strip("[]")
+    return {"name": f"GTNH {ver}".strip(), "server_name": motd[:64] or "GT New Horizons",
+            "server_addr": bare + ("" if port == "25565" else ":" + port),
+            "base_url": "http://" + (h if ":" in h else f"{h}:{CONF.get('WEB_PORT', '8080')}")}
+
+
+def prism_effective(s, host=""):
+    dfl, e = prism_defaults(host), dict(s)
+    for k in ("name", "server_name", "server_addr", "base_url"):
+        e[k] = e[k] or dfl[k]
+    return e
+
+
+def _walk(base):
+    res = []
+    for root, dirs, files in os.walk(base):
+        dirs.sort()
+        for f in sorted(files):
+            if f.startswith("."):
+                continue
+            p = os.path.join(root, f)
+            res.append((os.path.relpath(p, base).replace(os.sep, "/"), p))
+    return res
+
+
+def prism_cache_file(ver, java):
+    for j in PRISM_JAVA[java]:
+        p = prism_path("cache", f"GT_New_Horizons_{ver}_Java_{j}.zip")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def prism_pack_keys(ver, java):
+    """Klucze modów z paczki klienta (z cache), inaczej z paczki serwera (przybliżenie)."""
+    src = prism_cache_file(ver, java)
+    if src:
+        st = os.stat(src)
+        hit = _PACK_KEYS.get(src)
+        if hit and hit[0] == st.st_mtime:
+            return hit[1]
+        import zipfile
+        with zipfile.ZipFile(src) as z:
+            keys = {mod_key(n): n.rsplit("/", 1)[-1] for n in z.namelist()
+                    if "/.minecraft/mods/" in n and n.endswith(".jar")}
+        _PACK_KEYS[src] = (st.st_mtime, keys)
+        return keys
+    d = os.path.join(CONF["GTNH_HOME"], "releases", ver, "mods")
+    return {mod_key(r): r.rsplit("/", 1)[-1] for r, _ in _walk(d) if r.endswith(".jar")} if ver else {}
+
+
+def prism_inputs(s):
+    """Dodatki klienta: ścieżka w .minecraft → plik w overlay/client."""
+    files = {}
+    for d in CLIENT_DIRS:
+        for rel, p in _walk(client_path(d)):
+            files[d + "/" + rel] = p
+    return files
+
+
+def prism_fingerprint(s, ver):
+    h = hashlib.sha256(json.dumps([ver, s], sort_keys=True).encode())
+    for a, p in sorted(prism_inputs(s).items()):
+        try:
+            st = os.stat(p)
+            h.update(f"{a}\0{st.st_size}\0{int(st.st_mtime)}\n".encode())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def prism_meta():
+    """build.json z ostatniej budowy (z mapą plików), cache po mtime."""
+    p = prism_path("out", "build.json")
+    try:
+        mt = os.stat(p).st_mtime
+    except OSError:
+        return None
+    if _PRISM_META.get("mt") != mt:
+        try:
+            m = json.loads(read(p, "{}"))
+        except ValueError:
+            m = None
+        _PRISM_META.update(mt=mt, m=m if isinstance(m, dict) and m.get("file") else None)
+    m = _PRISM_META["m"]
+    return m if m and os.path.isfile(prism_path("out", m["file"])) else None
+
+
+def nbt_str(s):
+    b = s.encode("utf-8")
+    return struct.pack(">H", len(b)) + b
+
+
+def servers_dat(name, ip):
+    """Minimalny servers.dat (NBT, bez kompresji) z jednym serwerem."""
+    entry = b"\x08" + nbt_str("name") + nbt_str(name) + b"\x08" + nbt_str("ip") + nbt_str(ip) + b"\x00"
+    return b"\x0a" + nbt_str("") + b"\x09" + nbt_str("servers") + b"\x0a" + struct.pack(">i", 1) + entry + b"\x00"
+
+
+def prism_prefix(e):
+    """Publiczne pobieranie: /client/…, inaczej link z tokenem /prism/<token>/…"""
+    return f"{e['base_url']}/client" if e.get("public") else f"{e['base_url']}/prism/{e['token']}"
+
+
+def pack_url(e):
+    return prism_prefix(e) + "/pack.toml"
+
+
+def instance_cfg(text, e, ver):
+    keep, seen = [], set()
+    vals = {"name": e["name"], "OverrideMemory": "true", "MinMemAlloc": str(e["mem_min"]),
+            "MaxMemAlloc": str(e["mem_max"]), "OverrideCommands": "true",
+            "PreLaunchCommand": f'"$INST_JAVA" -jar {PACKWIZ_JAR} {pack_url(e)}',
+            "JoinServerOnLaunch": "true" if e["join"] else "false",
+            "JoinServerOnLaunchAddress": e["server_addr"] if e["join"] else "",
+            "notes": f"GTNH · {e['server_name']} · {e['server_addr']} · mody synchronizowane z serwerem przy starcie"}
+    for line in text.replace("\r", "").split("\n"):
+        k = line.split("=", 1)[0]
+        if k in vals:
+            line = f"{k}={vals[k]}"
+            seen.add(k)
+        if line:
+            keep.append(line)
+    keep += [f"{k}={v}" for k, v in vals.items() if k not in seen]
+    return "\n".join(keep) + "\n"
+
+
+def toml_str(s):
+    return json.dumps(s, ensure_ascii=False)  # podstawowe stringi TOML = escape'y JSON
+
+
+def _download(url, dst, log):
+    import urllib.request
+    part = dst + ".part"
+    req = urllib.request.Request(url, headers={"User-Agent": "gtnh-web"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+            total, done, step = int(r.headers.get("Content-Length") or 0), 0, 10
+            while True:
+                b = r.read(1 << 20)
+                if not b:
+                    break
+                f.write(b)
+                done += len(b)
+                if total > 20 * 2**20 and done * 100 // total >= step:
+                    log(f"  {done * 100 // total}% ({done >> 20} / {total >> 20} MB)")
+                    step = done * 100 // total // 10 * 10 + 10
+        os.replace(part, dst)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
+def prism_fetch(ver, java, log):
+    os.makedirs(prism_path("cache"), exist_ok=True)
+    jar = prism_path("cache", PACKWIZ_JAR)
+    if not os.path.isfile(jar):
+        log("› Pobieram packwiz-installer-bootstrap")
+        _download(PACKWIZ_URL, jar, log)
+    have = prism_cache_file(ver, java)
+    if have:
+        log(f"› Klient GTNH z cache: {os.path.basename(have)}")
+        return have, jar
+    last = None
+    for j in PRISM_JAVA[java]:
+        url = PRISM_URL.format(ver=ver, java=j)
+        dst = prism_path("cache", url.rsplit("/", 1)[1])
+        log(f"› Pobieram {url}")
+        try:
+            _download(url, dst, log)
+        except Exception as e:  # 404 dla tej odmiany Javy → następna
+            last = e
+            log(f"  nie ma: {e}")
+            continue
+        return dst, jar
+    raise RuntimeError(f"nie udało się pobrać klienta GTNH {ver}: {last}")
+
+
+def prism_cleanup_cache(keep):
+    for f in os.listdir(prism_path("cache")):
+        if f not in (os.path.basename(keep), PACKWIZ_JAR):
+            try:
+                os.remove(prism_path("cache", f))
+            except OSError:
+                pass
+
+
+def prism_build(log, host=""):
+    import zipfile
+    s = prism_settings()
+    ver = read(os.path.join(CONF["STATE"], "version")).strip()
+    if not ver:
+        raise RuntimeError("brak zainstalowanej wersji GTNH")
+    if not s["token"]:
+        s["token"] = secrets.token_urlsafe(24)
+        prism_save(s)
+    fp = prism_fingerprint(s, ver)
+    e = prism_effective(s, host)
+    src, jar = prism_fetch(ver, e["java"], log)
+    files = prism_inputs(e)
+    extra_keys = {mod_key(a): a for a in files if a.startswith("mods/") and a.endswith(".jar")}
+    top_name = re.sub(r"[^A-Za-z0-9._ ()-]+", "", e["name"]).strip(" .") or "GTNH"
+    boot_name = re.sub(r"\s+", "_", top_name) + ".zip"
+    out = prism_path("out")
+    os.makedirs(out, exist_ok=True)
+    snap = os.path.join(out, "files.new")
+    shutil.rmtree(snap, ignore_errors=True)
+    os.makedirs(snap)
+    log(f"› Indeks packwiz dla „{e['name']}” (GTNH {ver}, Java {e['java']}+)")
+    fmap, idx, replaced, boot = {}, [], [], {}
+    total = 0
+    with zipfile.ZipFile(src) as z:
+        top = z.infolist()[0].filename.split("/")[0]
+        n = 0
+        for info in z.infolist():
+            if info.is_dir() or not info.filename.startswith(top + "/"):
+                continue
+            rel = info.filename[len(top) + 1:]
+            if not rel.startswith(".minecraft/"):
+                boot[rel] = info.filename  # instance.cfg, mmc-pack.json, patches/, libraries/, ikona
+                continue
+            mc = rel[len(".minecraft/"):]
+            if mc in files or mc == "servers.dat":
+                continue
+            k = mod_key(mc) if mc.startswith("mods/") and mc.endswith(".jar") else None
+            if k in extra_keys and mc != extra_keys[k]:
+                replaced.append([mc.rsplit("/", 1)[-1], extra_keys[k][5:]])
+                log(f"  ~ {mc.rsplit('/', 1)[-1]}  →  {extra_keys[k][5:]}")
+                continue
+            h = hashlib.sha256()
+            with z.open(info) as r:
+                for b in iter(lambda: r.read(1 << 20), b""):
+                    h.update(b)
+            fmap[mc] = ["z", info.filename, info.file_size]
+            idx.append((mc, h.hexdigest()))
+            total += info.file_size
+            n += 1
+            if n % 3000 == 0:
+                log(f"  {n} plików paczki…")
+        for a, p in sorted(files.items()):
+            dst = os.path.join(snap, *a.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(p, dst)
+            fmap[a] = ["f", a, os.path.getsize(dst)]
+            idx.append((a, _sha(dst)))
+            total += os.path.getsize(dst)
+            log(f"  + {a}")
+        sd = servers_dat(e["server_name"], e["server_addr"])
+        with open(os.path.join(snap, "servers.dat"), "wb") as f:
+            f.write(sd)
+        fmap["servers.dat"] = ["f", "servers.dat", len(sd)]
+        idx.append(("servers.dat", hashlib.sha256(sd).hexdigest()))
+
+        lines = ['hash-format = "sha256"', ""]
+        for a, h in sorted(idx):
+            lines += ["[[files]]", f"file = {toml_str(a)}", f'hash = "{h}"']
+            if a in PRISM_PRESERVE:
+                lines.append("preserve = true")
+            lines.append("")
+        index = "\n".join(lines)
+        ih = hashlib.sha256(index.encode()).hexdigest()
+        pack = "\n".join([f"name = {toml_str(e['name'])}", f'author = "gtnh"', f'version = "{ver}+{fp[:8]}"',
+                          'pack-format = "packwiz:1.1.0"', "", "[index]", 'file = "index.toml"',
+                          'hash-format = "sha256"', f'hash = "{ih}"', "", "[versions]", 'minecraft = "1.7.10"',
+                          'forge = "10.13.4.1614"', ""])
+
+        tmp = os.path.join(out, ".boot.zip")
+        bh = hashlib.sha256()
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as o:
+            for rel, member in sorted(boot.items()):
+                data = z.read(member)
+                if rel == "instance.cfg":
+                    data = instance_cfg(data.decode("utf-8", "replace"), e, ver).encode()
+                o.writestr(f"{top_name}/{rel}", data)
+                bh.update(rel.encode() + b"\0" + data)
+            with open(jar, "rb") as f:
+                data = f.read()
+            o.writestr(f"{top_name}/.minecraft/{PACKWIZ_JAR}", data)
+            bh.update(data)
+
+    with PRISM_LOCK:
+        old = prism_meta()
+        write_atomic(os.path.join(out, "index.toml"), index)
+        write_atomic(os.path.join(out, "pack.toml"), pack)
+        shutil.rmtree(os.path.join(out, "files.old"), ignore_errors=True)
+        if os.path.isdir(os.path.join(out, "files")):
+            os.replace(os.path.join(out, "files"), os.path.join(out, "files.old"))
+        os.replace(snap, os.path.join(out, "files"))
+        shutil.rmtree(os.path.join(out, "files.old"), ignore_errors=True)
+        os.replace(tmp, os.path.join(out, boot_name))
+        if old and old["file"] != boot_name:
+            try:
+                os.remove(os.path.join(out, old["file"]))
+            except OSError:
+                pass
+        boot_fp = bh.hexdigest()[:16]
+        changed = int(time.time()) if not old or old.get("boot_fp") != boot_fp else old.get("boot_changed", 0)
+        meta = {"file": boot_name, "size": os.path.getsize(os.path.join(out, boot_name)), "version": ver,
+                "java": e["java"], "built": int(time.time()), "fingerprint": fp, "boot_fp": boot_fp,
+                "boot_changed": changed, "name": e["name"], "addr": e["server_addr"], "pack_url": pack_url(e),
+                "zip": src, "count": len(idx), "total": total, "replaced": replaced,
+                "extras": sorted(files), "map": fmap}
+        write_atomic(os.path.join(out, "build.json"), json.dumps(meta, ensure_ascii=False))
+        _PRISM_ZIP.clear()
+    prism_cleanup_cache(src)
+    log(f"✔ Gotowe: {len(idx)} plików ({total >> 20} MB) do synchronizacji, instancja startowa {boot_name}.")
+    if changed == meta["built"] and old:
+        log("! Zmieniła się instancja startowa (Forge/LWJGL, pamięć, adres lub token): gracze muszą ją zaimportować ponownie.")
+
+
+PRISM_RATE, PRISM_RATE_MAX, PRISM_RATE_WIN = {}, 40000, 600  # packwiz przy pierwszym starcie: ~11,5 tys. plików
+
+
+def prism_rate(key):
+    now = time.time()
+    with AUTH_LOCK:
+        n, start = PRISM_RATE.get(key, (0, now))
+        if now - start > PRISM_RATE_WIN:
+            n, start = 0, now
+        PRISM_RATE[key] = (n + 1, start)
+        if len(PRISM_RATE) > 5000:
+            for k in [k for k, v in PRISM_RATE.items() if now - v[1] > PRISM_RATE_WIN]:
+                PRISM_RATE.pop(k, None)
+    return n < PRISM_RATE_MAX
+
+
+def prism_member(meta, rel):
+    """(rozmiar, otwarty plik) dla ścieżki z indeksu albo None."""
+    ent = meta.get("map", {}).get(rel)
+    if not ent:
+        return None
+    kind, ref, size = ent
+    if kind == "f":
+        return size, open(os.path.join(prism_path("out", "files"), *ref.split("/")), "rb")
+    with PRISM_LOCK:
+        z = _PRISM_ZIP.get(meta["zip"])
+        if z is None:
+            import zipfile
+            _PRISM_ZIP.clear()
+            z = _PRISM_ZIP[meta["zip"]] = zipfile.ZipFile(meta["zip"])
+    return size, z.open(ref)
+
+
+def prism_status(admin, host=""):
+    s = prism_settings()
+    ver = read(os.path.join(CONF["STATE"], "version")).strip()
+    meta = prism_meta()
+    built = {k: v for k, v in meta.items() if k not in ("map", "zip", "extras")} if meta else None
+    res = {"version": ver, "built": built,
+           "stale": bool(meta) and meta.get("fingerprint") != prism_fingerprint(s, ver)}
+    if meta and s["token"]:
+        e = prism_effective(s, host)
+        res["boot_url"] = f"{prism_prefix(e)}/{quote(meta['file'])}"
+        res["public"] = bool(s["public"])
+    if not admin:
+        return res
+    keys = prism_pack_keys(ver, s["java"]) if ver else {}
+    extras = {d: [{"name": rel, "size_kb": os.path.getsize(p) // 1024,
+                   "replaces": keys.get(mod_key(rel)) if d == "mods" and rel.endswith(".jar") else None}
+                  for rel, p in _walk(client_path(d))] for d in CLIENT_DIRS}
+    res.update(settings=s, defaults=prism_defaults(host), extras=extras,
+               cached=bool(ver and prism_cache_file(ver, s["java"])))
+    return res
+
+
+# -------------------------------------------------------------------- jobs ---
+class Job:
+    """Jedna długa operacja naraz (start/stop/backup/aktualizacja…), wynik na żywo."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.name, self.label, self.output, self.rc, self.running, self.started = None, None, [], None, False, None
+
+    def start(self, name, label, args):
+        with self.lock:
+            if self.running:
+                return False
+            self.name, self.label, self.output, self.rc, self.running, self.started = \
+                name, label, [], None, True, time.time()
+        threading.Thread(target=self._run, args=(args,), daemon=True).start()
+        return True
+
+    def log(self, line):
+        with self.lock:
+            self.output.append(line)
+            del self.output[:-800]
+
+    def _run(self, args):
+        if callable(args):  # operacja w Pythonie (backup/przywracanie ServerUtilities)
+            try:
+                args(self.log)
+                rc = 0
+            except Exception as e:
+                self.log(f"✘ {e}")
+                rc = 1
+            with self.lock:
+                self.rc, self.running = rc, False
+            return
+        try:
+            p = subprocess.Popen(gtnh_argv(*args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, text=True, errors="replace")
+            for line in p.stdout:
+                with self.lock:
+                    self.output.append(ANSI.sub("", line.rstrip("\n")))
+                    del self.output[:-800]
+            rc = p.wait()
+        except OSError as e:
+            with self.lock:
+                self.output.append(str(e))
+            rc = 1
+        with self.lock:
+            self.rc, self.running = rc, False
+
+    def summary(self, tail=800):
+        with self.lock:
+            return {"name": self.name, "label": self.label, "running": self.running, "rc": self.rc,
+                    "started": self.started, "lines": len(self.output),
+                    "output": list(self.output[-tail:]) if tail else []}
+
+
+JOB = Job()
+
+ACTIONS = {
+    "start": ("Uruchamianie serwera", lambda a: ["start"]),
+    "stop": ("Zatrzymywanie serwera", lambda a: ["stop"]),
+    "stop-now": ("Zatrzymywanie serwera", lambda a: ["stop", "--now"]),
+    "restart": ("Restart serwera", lambda a: ["restart"]),
+    "restart-now": ("Restart serwera", lambda a: ["restart", "--now"]),
+    "backup": ("Backup ServerUtilities", lambda a: su_backup_now),
+    "su-restore": ("Przywracanie świata", lambda a: lambda log: su_restore(a, log)),
+    "gtnh-backup": ("Pełna kopia serwera", lambda a: ["backup", "create", "--tag", "manual"]),
+    "restore": ("Przywracanie backupu", lambda a: ["-y", "backup", "restore", a]),
+    "check": ("Sprawdzanie aktualizacji", lambda a: ["check"]),
+    "update": ("Aktualizacja GTNH", lambda a: ["-y", "update", *([a] if a else [])]),
+    "java-update": ("Aktualizacja Javy", lambda a: ["java", "update"]),
+    "self-update": ("Aktualizacja gtnh", lambda a: ["self-update"]),
+    "rebuild": ("Przebudowa serwera", lambda a: ["-y", "rebuild"]),
+    "doctor": ("Diagnostyka", lambda a: ["doctor"]),
+    "cleanup": ("Sprzątanie", lambda a: ["-y", "cleanup"]),
+}
+
+
+# -------------------------------------------------------------------- auth ---
+ROLES = {"viewer": 1, "operator": 2, "admin": 3}
+LOGIN_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}$")
+PBKDF2_ITER = 600000
+SESSIONS = {}           # token -> {"user", "exp", "pw"} (pw = pw_changed z chwili logowania)
+FAILS = {}              # "ip:<ip>" / "user:<login>" -> (liczba, zablokowane_do)
+AUTH_LOCK = threading.Lock()
+USERS_LOCK = threading.Lock()
+AUDIT = collections.deque(maxlen=500)
+_USERS_CACHE = {"mtime": None, "data": {}}
+_DUMMY_HASH = None
+
+
+def hash_pw(pw, iters=PBKDF2_ITER):
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, iters)
+    return f"pbkdf2_sha256${iters}${base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
+
+
+def verify_pw(pw, stored):
+    try:
+        algo, iters, salt, h = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), base64.b64decode(salt), int(iters))
+        return hmac.compare_digest(dk, base64.b64decode(h))
+    except (ValueError, TypeError):
+        return False
+
+
+def dummy_verify(pw):
+    """Ten sam koszt co prawdziwe sprawdzenie: nie zdradza, czy login istnieje."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_pw(secrets.token_urlsafe(12))
+    verify_pw(pw, _DUMMY_HASH)
+
+
+def load_users():
+    try:
+        m = os.path.getmtime(USERS_FILE)
+    except OSError:
+        return {}
+    with USERS_LOCK:
+        if _USERS_CACHE["mtime"] != m:
+            try:
+                data = json.loads(read(USERS_FILE) or "{}").get("users", {})
+            except ValueError:
+                data = {}
+            _USERS_CACHE.update(mtime=m, data=data if isinstance(data, dict) else {})
+        return json.loads(json.dumps(_USERS_CACHE["data"]))
+
+
+def save_users(users):
+    os.makedirs(os.path.dirname(USERS_FILE), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(USERS_FILE), prefix=".web.users-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"users": users}, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.chmod(tmp, 0o600)
+    if hasattr(os, "chown"):
+        try:
+            if os.path.exists(USERS_FILE):
+                st = os.stat(USERS_FILE)
+                os.chown(tmp, st.st_uid, st.st_gid)
+            elif os.geteuid() == 0:  # nowy plik tworzony z konsoli: właścicielem ma być usługa
+                import pwd
+                pw = pwd.getpwnam(WEB_USER)
+                os.chown(tmp, pw.pw_uid, pw.pw_gid)
+        except (OSError, KeyError, ImportError):
+            pass
+    os.replace(tmp, USERS_FILE)
+    with USERS_LOCK:
+        _USERS_CACHE["mtime"] = None
+
+
+def check_password_rules(pw):
+    if len(pw) < 10 or len(pw) > 256 or "\n" in pw:
+        raise ApiError(400, "hasło: min. 10 znaków")
+
+
+def gen_password():
+    return secrets.token_urlsafe(15)
+
+
+def admins(users, without=None):
+    return [u for u, d in users.items() if d.get("role") == "admin" and not d.get("disabled") and u != without]
+
+
+def user_add(users, login, role, pw):
+    if not LOGIN_RE.match(login or ""):
+        raise ApiError(400, "nieprawidłowy login (a–z, 0–9, _ . -, 2–32 znaki)")
+    if login in users:
+        raise ApiError(409, "taki użytkownik już istnieje")
+    if role not in ROLES:
+        raise ApiError(400, "nieznana rola")
+    check_password_rules(pw)
+    now = int(time.time())
+    users[login] = {"hash": hash_pw(pw), "role": role, "disabled": False, "created": now, "pw_changed": now}
+
+
+def user_update(users, login, role=None, disabled=None, pw=None):
+    if login not in users:
+        raise ApiError(404, "nie ma takiego użytkownika")
+    u = users[login]
+    if role is not None:
+        if role not in ROLES:
+            raise ApiError(400, "nieznana rola")
+        if role != "admin" and u.get("role") == "admin" and not admins(users, without=login):
+            raise ApiError(409, "to ostatni administrator")
+        u["role"] = role
+    if disabled is not None:
+        if disabled and u.get("role") == "admin" and not admins(users, without=login):
+            raise ApiError(409, "to ostatni administrator")
+        u["disabled"] = bool(disabled)
+    if pw is not None:
+        check_password_rules(pw)
+        u["hash"] = hash_pw(pw)
+        u["pw_changed"] = int(time.time() * 1000) / 1000
+    drop_sessions(login)
+
+
+def user_delete(users, login):
+    if login not in users:
+        raise ApiError(404, "nie ma takiego użytkownika")
+    if users[login].get("role") == "admin" and not admins(users, without=login):
+        raise ApiError(409, "to ostatni administrator")
+    del users[login]
+    drop_sessions(login)
+
+
+def drop_sessions(login, keep=None):
+    with AUTH_LOCK:
+        for k in [k for k, v in SESSIONS.items() if v["user"] == login and k != keep]:
+            del SESSIONS[k]
+
+
+def new_session(login, pw_changed):
+    tok = secrets.token_urlsafe(32)
+    with AUTH_LOCK:
+        now = time.time()
+        for k in [k for k, v in SESSIONS.items() if v["exp"] < now]:
+            del SESSIONS[k]
+        SESSIONS[tok] = {"user": login, "exp": now + SESSION_TTL, "pw": pw_changed}
+    return tok
+
+
+def session_user(tok):
+    """(login, rola) albo None. Rola i blokada czytane z web.users przy każdym żądaniu,
+    więc zmiany z panelu i z konsoli działają od razu."""
+    with AUTH_LOCK:
+        s = SESSIONS.get(tok or "")
+        if not s or s["exp"] < time.time():
+            return None
+        s = dict(s)
+    u = load_users().get(s["user"])
+    if not u or u.get("disabled") or u.get("pw_changed") != s["pw"] or u.get("role") not in ROLES:
+        with AUTH_LOCK:
+            SESSIONS.pop(tok, None)
+        return None
+    return s["user"], u["role"]
+
+
+def throttled(key):
+    with AUTH_LOCK:
+        n, until = FAILS.get(key, (0, 0))
+    return until - time.time() if until > time.time() else 0
+
+
+def note_fail(key, limit):
+    with AUTH_LOCK:
+        n, until = FAILS.get(key, (0, 0))
+        n += 1
+        FAILS[key] = (n, time.time() + min(900, 30 * 2 ** (n - limit))) if n >= limit else (n, 0)
+
+
+def audit(user, role, ip, action, target, ok):
+    line = f"audit user={user} role={role} ip={ip} action={action} target={json.dumps(str(target)[:200], ensure_ascii=False)} ok={str(ok).lower()}"
+    print(line, flush=True)
+    AUDIT.append({"t": int(time.time()), "user": user, "role": role, "ip": ip, "action": action,
+                  "target": str(target)[:200], "ok": ok})
+
+
+def write_creds(login, pw):
+    ip = (run(["hostname", "-I"])[1].split() or ["IP"])[0]
+    try:
+        fd = os.open(CREDS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"GTNH web panel\nURL: http://{ip}:{CONF.get('WEB_PORT') or 8080}\nUsername: {login}\nPassword: {pw}\n")
+        os.chmod(CREDS_FILE, 0o600)
+        return True
+    except OSError:
+        return False
+
+
+def init_users():
+    """Pierwsze uruchomienie: konto admin z hasłem z dawnego web.passwd albo losowym."""
+    if os.path.exists(USERS_FILE):
+        return None
+    old = read(PASSWD_FILE).strip()
+    pw = old if len(old) >= 8 else gen_password()
+    users = {}
+    now = int(time.time())
+    users["admin"] = {"hash": hash_pw(pw), "role": "admin", "disabled": False, "created": now, "pw_changed": now}
+    save_users(users)
+    write_creds("admin", pw)
+    if old:
+        try:
+            os.remove(PASSWD_FILE)
+        except OSError:
+            pass
+    return pw
+
+
+# Uprawnienia: minimalna rola dla endpointu (nazwa metody handlera). Brak wpisu:
+# GET → viewer, inne → admin.
+PERMS = {
+    "api_post_logout": "viewer", "api_post_account_password": "viewer", "api_get_me": "viewer",
+    "api_post_cmd": "operator", "api_post_players": "operator", "api_post_action": "operator",  # akcje: OPERATOR_ACTIONS
+    "api_get_files": "admin", "api_get_files_read": "admin", "api_get_files_download": "admin",
+    "api_get_props": "admin", "api_get_gtnhconf": "admin", "api_get_configs": "admin",
+    "api_get_configs_search": "admin", "api_get_backups_download": "admin",
+    "api_get_subackups_download": "admin", "api_get_logfile": "viewer",
+    "api_get_users": "admin", "api_get_audit": "admin",
+    "api_get_prism": "viewer", "api_get_prism_download": "viewer",
+}
+OPERATOR_ACTIONS = {"start", "stop", "restart", "stop-now", "restart-now", "backup", "check", "doctor"}
+
+
+# -------------------------------------------------------------------- http ---
+class ApiError(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "gtnh-web"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # --- plumbing
+    def _token(self):
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "gtnh_session":
+                return v
+        return None
+
+    def _authed(self):
+        su = session_user(self._token())
+        if su:
+            self.user, self.role = su
+        return bool(su)
+
+    def _peer_trusted(self):
+        if str(CONF.get("WEB_TRUST_PROXY", "no")).lower() not in ("yes", "true", "1"):
+            return False
+        allowed = (CONF.get("WEB_PROXY_FROM") or "").replace(",", " ").split()
+        return self.client_address[0] in allowed  # pusta lista = nikomu nie ufamy
+
+    def ip(self):
+        """Adres klienta; za zaufanym reverse proxy (WEB_TRUST_PROXY) z X-Forwarded-For."""
+        peer = self.client_address[0]
+        if self._peer_trusted():
+            proxies = set((CONF.get("WEB_PROXY_FROM") or "").replace(",", " ").split())
+            hops = [h.strip() for h in self.headers.get("X-Forwarded-For", "").split(",") if h.strip()]
+            for h in reversed(hops):
+                if h not in proxies:
+                    return h[:64]
+        return peer
+
+    def _cookie(self, tok, age):
+        secure = "; Secure" if self._peer_trusted() and self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
+        return f"gtnh_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}{secure}"
+
+    def _headers(self, code, ctype, length, extra=None):
+        self.status = code
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        self._headers(code, ctype, len(body), extra)
+        self.wfile.write(body)
+
+    def _json(self):
+        """_body() + zapamiętanie celu operacji do dziennika (bez haseł i treści plików)."""
+        d = self._body()
+        tgt = {k: v for k, v in d.items() if k not in ("password", "old_password", "content", "args") and isinstance(v, (str, int, bool))}
+        if isinstance(d.get("set"), dict):
+            tgt["set"] = ",".join(f"{k}" if "password" in k else f"{k}={v}" for k, v in d["set"].items())
+        self.audit_target = " ".join(f"{k}={v}" for k, v in tgt.items())
+        return d
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 4 * 2**20:
+            raise ApiError(413, "za duże żądanie")
+        try:
+            data = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            raise ApiError(400, "zły JSON")
+        if not isinstance(data, dict):
+            raise ApiError(400, "zły JSON")
+        return data
+
+    def _file(self, path, name=None):
+        size = os.path.getsize(path)
+        name = name or os.path.basename(path)
+        self._headers(200, "application/octet-stream", size,
+                      {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, 256 * 1024)
+
+    def _drain(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        while n > 0:
+            n -= len(self.rfile.read(min(n, 65536)) or b"x" * n)
+
+    def _route(self, method):
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        path = u.path
+        if method == "GET" and path in ("/", "/index.html"):
+            html = read(HTML_FILE)
+            if not html:
+                return self._send(500, "Brak pliku gtnh-web.html".encode(), "text/plain; charset=utf-8")
+            csp = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
+                   "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
+                   "font-src https://fonts.gstatic.com; img-src 'self' data: https://mc-heads.net; connect-src 'self'")
+            return self._send(200, html.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": csp})
+        if method == "GET" and (path.startswith("/prism/") or path.startswith("/client/")):
+            return self.prism_public(path)
+        if not path.startswith("/api/"):
+            return self._send(404, {"error": "nie ma takiej strony"})
+        if method != "GET" and self.headers.get("X-GTNH") != "1":
+            self._drain()
+            raise ApiError(403, "brak nagłówka X-GTNH")
+        if path == "/api/login" and method == "POST":
+            return self.login()
+        if not self._authed():
+            self._drain()
+            raise ApiError(401, "zaloguj się")
+        name = "api_" + method.lower() + "_" + path[5:].replace("/", "_").replace("-", "_")
+        fn = getattr(self, name, None)
+        if not fn:
+            self._drain()
+            raise ApiError(404, "nie ma takiego API")
+        need = PERMS.get(name, "viewer" if method == "GET" else "admin")
+        self.audit_name = None if method == "GET" else path[5:]
+        if ROLES[self.role] < ROLES[need]:
+            self._drain()
+            raise ApiError(403, "brak uprawnień")
+        return fn(q)
+
+    def _handle(self, method):
+        self.user = self.role = self.audit_name = None
+        self.audit_target, self.status = "", 0
+        try:
+            self._route(method)
+        except ApiError as e:
+            self._send(e.code, {"error": str(e)})
+        except PermissionError as e:
+            self._send(403, {"error": str(e)})
+        except FileNotFoundError:
+            self._send(404, {"error": "nie ma takiego pliku"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+        if self.audit_name and self.audit_name != "logout":
+            audit(self.user, self.role, self.ip(), self.audit_name, self.audit_target, 200 <= self.status < 300)
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_PUT(self):
+        self._handle("PUT")
+
+    # --- auth
+    def login(self):
+        ip = self.ip()
+        d = self._body()
+        login, pw = str(d.get("username", "")).strip().lower()[:64], str(d.get("password", ""))[:256]
+        wait = max(throttled("ip:" + ip), throttled("user:" + login))
+        if wait:
+            audit(login, None, ip, "login", "throttled", False)
+            raise ApiError(429, f"za dużo prób — spróbuj za {int(wait) + 1} s")
+        u = load_users().get(login)
+        if u and not u.get("disabled") and u.get("role") in ROLES and verify_pw(pw, u.get("hash", "")):
+            with AUTH_LOCK:
+                FAILS.pop("ip:" + ip, None)
+                FAILS.pop("user:" + login, None)
+            tok = new_session(login, u.get("pw_changed"))
+            audit(login, u["role"], ip, "login", "", True)
+            return self._send(200, {"ok": True, "user": login, "role": u["role"]}, extra={"Set-Cookie": self._cookie(tok, SESSION_TTL)})
+        if not u:
+            dummy_verify(pw)
+        note_fail("ip:" + ip, 10)
+        note_fail("user:" + login, 5)
+        audit(login, None, ip, "login", "", False)
+        time.sleep(0.5)
+        raise ApiError(401, "zły login lub hasło" if load_users() else "brak kont — utwórz je: gtnh web user add <login>")
+
+    def api_post_logout(self, q):
+        self._body()
+        with AUTH_LOCK:
+            SESSIONS.pop(self._token() or "", None)
+        audit(self.user, self.role, self.ip(), "logout", "", True)
+        return self._send(200, {"ok": True}, extra={"Set-Cookie": self._cookie("", 0)})
+
+    def api_post_account_password(self, q):
+        """Zmiana własnego hasła (wymaga starego). Inne sesje tego konta są wylogowywane."""
+        d = self._json()
+        users = load_users()
+        u = users.get(self.user)
+        if not u or not verify_pw(str(d.get("old_password", "")), u.get("hash", "")):
+            raise ApiError(400, "stare hasło się nie zgadza")
+        user_update(users, self.user, pw=str(d.get("password", "")))
+        save_users(users)
+        tok = new_session(self.user, users[self.user]["pw_changed"])
+        return self._send(200, {"ok": True}, extra={"Set-Cookie": self._cookie(tok, SESSION_TTL)})
+
+    def api_get_me(self, q):
+        return self._send(200, {"ok": True, "user": self.user, "role": self.role})
+
+    # --- użytkownicy (admin)
+    def api_get_users(self, q):
+        with AUTH_LOCK:
+            active = collections.Counter(v["user"] for v in SESSIONS.values() if v["exp"] > time.time())
+        return self._send(200, [{"user": k, "role": v.get("role"), "disabled": bool(v.get("disabled")),
+                                 "created": v.get("created"), "pw_changed": v.get("pw_changed"),
+                                 "sessions": active.get(k, 0), "me": k == self.user}
+                                for k, v in sorted(load_users().items())])
+
+    def api_post_users(self, q):
+        d = self._json()
+        op, login = d.get("op"), str(d.get("user", "")).strip().lower()
+        users, out = load_users(), {"ok": True}
+        if op == "add":
+            pw = str(d.get("password") or "") or gen_password()
+            user_add(users, login, d.get("role") or "viewer", pw)
+            if not d.get("password"):
+                out["password"] = pw
+        elif op == "role":
+            user_update(users, login, role=d.get("role"))
+        elif op in ("disable", "enable"):
+            if login == self.user and op == "disable":
+                raise ApiError(400, "nie możesz wyłączyć własnego konta")
+            user_update(users, login, disabled=op == "disable")
+        elif op == "reset":
+            pw = str(d.get("password") or "") or gen_password()
+            user_update(users, login, pw=pw)
+            if not d.get("password"):
+                out["password"] = pw
+        elif op == "delete":
+            if login == self.user:
+                raise ApiError(400, "nie możesz usunąć własnego konta")
+            user_delete(users, login)
+        else:
+            raise ApiError(400, "nieznana operacja")
+        save_users(users)
+        return self._send(200, out)
+
+    def api_get_audit(self, q):
+        return self._send(200, list(reversed(AUDIT)))
+
+    # --- status, metrics, logs
+    def api_get_status(self, q):
+        return self._send(200, status())
+
+    def api_get_metrics(self, q):
+        _, _, hist = METRICS.snapshot()
+        since = time.time() - int(q.get("range") or 3600)
+        return self._send(200, [h for h in hist if h["t"] >= since])
+
+    def api_get_logs(self, q):
+        return self._send(200, logs(q.get("cursor", "")))
+
+    def api_get_logfile(self, q):
+        p = os.path.join(CONF["SERVER_DIR"], "logs", "latest.log")
+        if not os.path.isfile(p):
+            p = os.path.join(CONF["SERVER_DIR"], "logs", "fml-server-latest.log")
+        return self._file(p)
+
+    def api_post_cmd(self, q):
+        c = str(self._json().get("command", "")).strip().lstrip("/")
+        if not c or "\n" in c or "\r" in c or len(c) > 256:  # = limit gtnh-priv
+            raise ApiError(400, "nieprawidłowa komenda")
+        ok, out, via = server_cmd(c)
+        return self._send(200 if ok else 500, {"ok": ok, "output": out, "via": via, "error": None if ok else out})
+
+    # --- jobs
+    def api_post_action(self, q):
+        d = self._json()
+        a, arg = d.get("action"), str(d.get("arg") or "")
+        if a not in ACTIONS:
+            raise ApiError(400, "nieznana akcja")
+        if a not in OPERATOR_ACTIONS and self.role != "admin":
+            raise ApiError(403, "brak uprawnień")
+        if a == "restore" and not BACKUP_NAME.match(arg):
+            raise ApiError(400, "nieprawidłowa nazwa backupu")
+        if a == "su-restore":
+            su_backup_path(arg)
+        if a == "update" and arg and not VERSION_RE.match(arg):
+            raise ApiError(400, "nieprawidłowa wersja")
+        label, build = ACTIONS[a]
+        if not JOB.start(a, label, build(arg)):
+            raise ApiError(409, f"trwa już operacja: {JOB.label}")
+        return self._send(200, {"ok": True})
+
+    def api_get_job(self, q):
+        return self._send(200, JOB.summary())
+
+    # --- players
+    def api_get_players(self, q):
+        return self._send(200, players_data())
+
+    def api_post_players(self, q):
+        d = self._json()
+        op, name = d.get("op"), str(d.get("name", ""))
+        reason = re.sub(r"[\r\n]", " ", str(d.get("reason", "")))[:200]
+        cmds = {"whitelist-add": f"whitelist add {name}", "whitelist-remove": f"whitelist remove {name}",
+                "whitelist-on": "whitelist on", "whitelist-off": "whitelist off", "op": f"op {name}",
+                "deop": f"deop {name}", "kick": f"kick {name} {reason}".strip(),
+                "ban": f"ban {name} {reason}".strip(), "pardon": f"pardon {name}"}
+        if op not in cmds:
+            raise ApiError(400, "nieznana operacja")
+        if op not in ("whitelist-on", "whitelist-off") and not NICK.match(name):
+            raise ApiError(400, "nieprawidłowy nick")
+        ok, out, _ = server_cmd(cmds[op])
+        if not ok:
+            raise ApiError(500, out.strip() or "serwer nie działa")
+        return self._send(200, {"ok": True, "output": out})
+
+    # --- server.properties
+    def api_get_props(self, q):
+        return self._send(200, {"props": props_list(), "exists": os.path.isfile(props_path())})
+
+    def api_post_props(self, q):
+        changes = self._json().get("set") or {}
+        if not isinstance(changes, dict):
+            raise ApiError(400, "zły format")
+        clean = {}
+        for k, v in changes.items():
+            v = str(v)
+            if not PROP_KEY.match(str(k)) or "\n" in v or "\r" in v:
+                raise ApiError(400, f"nieprawidłowy klucz lub wartość: {k}")
+            clean[k] = v
+        props_save(clean)
+        return self._send(200, {"ok": True})
+
+    def api_post_rcon_setup(self, q):
+        self._json()
+        p = server_props()
+        props_save({"enable-rcon": "true", "rcon.port": p.get("rcon.port") or "25575",
+                    "rcon.password": p.get("rcon.password") or secrets.token_urlsafe(18)})
+        return self._send(200, {"ok": True})
+
+    # --- gtnh.conf
+    def api_get_gtnhconf(self, q):
+        global CONF
+        CONF = load_conf()
+        _, jvm = gtnh("jvm", timeout=20)
+        return self._send(200, {"values": {k: CONF.get(k, "") for k in CONF_KEYS}, "jvm": jvm.strip(),
+                                "pack_args": read(os.path.join(CONF["STATE"], "pack-jvm.args")).strip(),
+                                "custom_args": read(CONF["JVM_CUSTOM_FILE"]).strip(),
+                                "mem_total": meminfo().get("MemTotal"), "cores": os.cpu_count()})
+
+    def api_post_jvm_custom(self, q):
+        """Ręczne argumenty JVM (JVM_MODE=custom): jeden argument na linię."""
+        txt = str(self._json().get("args", ""))
+        lines = [l.strip() for l in txt.replace("\r", "").split("\n") if l.strip()]
+        if not lines or len(txt) > 20000:
+            raise ApiError(400, "podaj argumenty JVM, jeden na linię")
+        if any(l == "-jar" or l.startswith("-jar ") for l in lines):
+            raise ApiError(400, "bez -jar: jar startowy dodaje gtnh")
+        p = CONF["JVM_CUSTOM_FILE"]
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        write_atomic(p, "\n".join(lines) + "\n")
+        os.chmod(p, 0o644)
+        return self._send(200, {"ok": True})
+
+    def api_post_gtnhconf(self, q):
+        global CONF
+        changes = self._json().get("set") or {}
+        errors = []
+        for k, v in changes.items():
+            if k not in CONF_KEYS or "\n" in str(v):
+                errors.append(f"{k}: nieznany klucz")
+                continue
+            rc, out = gtnh("set", k, str(v))
+            if rc:
+                errors.append(f"{k}: {out.strip()}")
+        CONF = load_conf()
+        if errors:
+            raise ApiError(400, "; ".join(errors))
+        return self._send(200, {"ok": True})
+
+    # --- schedule
+    def api_get_schedule(self, q):
+        return self._send(200, {"backup": timer_info("backup"), "restart": timer_info("restart")})
+
+    def api_post_schedule(self, q):
+        d = self._json()
+        what, spec = d.get("what"), str(d.get("spec", "")).strip()
+        if what not in ("backup", "restart") or not spec or "\n" in spec or len(spec) > 100:
+            raise ApiError(400, "nieprawidłowy harmonogram")
+        rc, out = gtnh("schedule", what, spec)
+        if rc:
+            raise ApiError(400, out.strip())
+        return self._send(200, {"ok": True})
+
+    # --- backups
+    def api_get_backups(self, q):
+        return self._send(200, list_backups())
+
+    def _backup_path(self, name):
+        if not BACKUP_NAME.match(name or ""):
+            raise ApiError(400, "nieprawidłowa nazwa")
+        p = os.path.join(CONF["BACKUP_DIR"], name)
+        if not os.path.isfile(p):
+            raise FileNotFoundError(p)
+        return p
+
+    def api_get_backups_download(self, q):
+        return self._file(self._backup_path(q.get("name")))
+
+    def api_post_backups_delete(self, q):
+        os.remove(self._backup_path(self._json().get("name")))
+        return self._send(200, {"ok": True})
+
+    # --- mods
+    def api_get_mods(self, q):
+        return self._send(200, mods_data())
+
+    def api_post_mods(self, q):
+        d = self._json()
+        op, val = d.get("op"), str(d.get("value", ""))
+        if op not in ("disable", "enable", "remove") or not val or "\n" in val or "/" in val.replace("1.7.10/", ""):
+            raise ApiError(400, "nieprawidłowa operacja")
+        if op == "remove" and not JAR_NAME.match(val):
+            raise ApiError(400, "to musi być plik .jar")
+        rc, out = gtnh("mods", op, val)
+        if rc:
+            raise ApiError(400, out.strip())
+        return self._send(200, {"ok": True, "output": out})
+
+    def api_put_mods_upload(self, q):
+        name = os.path.basename(q.get("name", ""))
+        self.audit_target = f"name={name}"
+        if not JAR_NAME.match(name):
+            self._drain()
+            raise ApiError(400, "to musi być plik .jar")
+        # gtnh-priv przyjmuje `mods add` tylko z state/upload/ (root:gtnh 2770)
+        up = os.path.join(CONF["STATE"], "upload")
+        os.makedirs(up, exist_ok=True)
+        dst = os.path.join(up, name)  # gtnh mods add bierze nazwę z pliku
+        try:
+            self._save_body(dst)
+            rc, out = gtnh("mods", "add", dst, timeout=60)
+        finally:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+        if rc:
+            raise ApiError(400, out.strip())
+        return self._send(200, {"ok": True, "output": out})
+
+    # --- instancja Prism (packwiz)
+    def api_get_prism(self, q):
+        return self._send(200, prism_status(self.role == "admin", self.headers.get("Host", "")))
+
+    def api_post_prism(self, q):
+        d = self._json()
+        op = d.get("op")
+        if op == "save":
+            prism_save(prism_validate(d.get("settings") if isinstance(d.get("settings"), dict) else {},
+                                      prism_settings()))
+        elif op == "token":  # unieważnia stary link: gracze muszą zaimportować instancję ponownie
+            s = prism_settings()
+            s["token"] = secrets.token_urlsafe(24)
+            prism_save(s)
+        elif op == "delete":
+            rel = str(d.get("path", ""))
+            parts = rel.split("/")
+            if parts[0] not in CLIENT_DIRS or len(parts) < 2 or any(x in ("", ".", "..") for x in parts) or "\\" in rel:
+                raise ApiError(400, "nieprawidłowa ścieżka")
+            p = client_path(*parts)
+            if not os.path.isfile(p) or os.path.islink(p):
+                raise ApiError(404, "nie ma takiego pliku")
+            os.remove(p)
+        elif op == "build":
+            host = self.headers.get("Host", "")
+            if not JOB.start("prism", "Budowanie instancji Prism", lambda log: prism_build(log, host)):
+                raise ApiError(409, "trwa inna operacja")
+        else:
+            raise ApiError(400, "nieprawidłowa operacja")
+        return self._send(200, {"ok": True})
+
+    def api_put_prism_upload(self, q):
+        d, name = q.get("dir", ""), os.path.basename(q.get("name", ""))
+        self.audit_target = f"dir={d} name={name}"
+        ok = d in CLIENT_DIRS and CLIENT_NAME.match(name) and (
+            d == "config" or name.lower().endswith(".jar" if d == "mods" else ".zip"))
+        if not ok:
+            self._drain()
+            raise ApiError(400, "mods: plik .jar, resourcepacks/shaderpacks: plik .zip")
+        os.makedirs(client_path(d), exist_ok=True)
+        self._save_body(client_path(d, name))
+        return self._send(200, {"ok": True})
+
+    def api_get_prism_download(self, q):
+        m = prism_meta()
+        if not m:
+            raise ApiError(404, "instancja nie jest zbudowana")
+        return self._file(prism_path("out", m["file"]))
+
+    def prism_public(self, path):
+        """Bez logowania, tylko odczyt: zip startowy, pack.toml, index.toml i pliki z indeksu.
+        /prism/<token>/… zawsze; /client/… tylko przy włączonym publicznym pobieraniu.
+        Serwowane są wyłącznie wpisy z build.json (żadnego listowania ani ścieżek z URL)."""
+        ip = self.ip()
+        if throttled("prism:" + ip) or not prism_rate("prism-rq:" + ip):
+            return self._send(429, {"error": "za dużo zapytań"})
+        s, m = prism_settings(), prism_meta()
+        if path.startswith("/client/"):
+            rel = unquote(path[len("/client/"):])
+            if not s["public"]:
+                return self._send(404, {"error": "nie ma takiej strony"})
+            if rel == "info":
+                if not m:
+                    return self._send(404, {"error": "instancja nie jest zbudowana"})
+                return self._send(200, {"name": m["name"], "version": m["version"], "file": m["file"], "size": m["size"],
+                                        "url": "/client/" + quote(m["file"])}, extra={"Cache-Control": "no-cache"})
+            if not m:
+                return self._send(404, {"error": "nie ma takiej strony"})
+        else:
+            parts = path.split("/", 3)
+            if len(parts) != 4 or not (s["token"] and m) or not hmac.compare_digest(parts[2].encode(), s["token"].encode()):
+                note_fail("prism:" + ip, 10)
+                return self._send(404, {"error": "nie ma takiej strony"})
+            rel = unquote(parts[3])
+        if rel in ("pack.toml", "index.toml"):
+            body = read(prism_path("out", rel)).encode()
+            return self._send(200, body, "application/toml; charset=utf-8", {"Cache-Control": "no-cache"})
+        if rel == m["file"]:
+            audit("-", None, ip, "prism-download", rel, True)
+            return self._file(prism_path("out", rel))
+        hit = prism_member(m, rel)
+        if not hit:
+            return self._send(404, {"error": "nie ma takiego pliku"})
+        size, f = hit
+        with f:
+            self._headers(200, "application/octet-stream", size)
+            shutil.copyfileobj(f, self.wfile, 256 * 1024)
+
+    # --- files
+    def _save_body(self, dst):
+        n = int(self.headers.get("Content-Length") or -1)
+        if n < 0:
+            raise ApiError(411, "brak Content-Length")
+        if n > 8 * 2**30:
+            self._drain()
+            raise ApiError(413, "plik za duży")
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".upload-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                while n > 0:
+                    chunk = self.rfile.read(min(n, 1 << 20))
+                    if not chunk:
+                        raise ApiError(400, "przerwane wysyłanie")
+                    f.write(chunk)
+                    n -= len(chunk)
+            os.chmod(tmp, 0o644)
+            fix_owner(tmp)
+            os.replace(tmp, dst)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+
+    def api_get_files(self, q):
+        return self._send(200, list_dir(q.get("path", "")))
+
+    def api_get_files_read(self, q):
+        p = safe_path(q.get("path"))
+        if not os.path.isfile(p):
+            raise FileNotFoundError(p)
+        size = os.path.getsize(p)
+        if size > 4 * 2**20:
+            return self._send(200, {"path": rel_of(p), "too_big": True, "size": size})
+        with open(p, "rb") as f:
+            raw = f.read()
+        if b"\x00" in raw[:8192]:
+            return self._send(200, {"path": rel_of(p), "binary": True, "size": size})
+        rel = rel_of(p)
+        overlay = None
+        if rel.startswith("server/config/"):
+            overlay = os.path.isfile(os.path.join(CONF["OVERLAY"], rel[len("server/"):]))
+        return self._send(200, {"path": rel, "content": raw.decode("utf-8", "replace"), "size": size,
+                                "mtime": int(os.path.getmtime(p)), "overlay": overlay})
+
+    def api_post_files_write(self, q):
+        d = self._json()
+        p = safe_path(d.get("path"))
+        if os.path.isdir(p):
+            raise ApiError(400, "to jest katalog")
+        if d.get("create") and os.path.exists(p):
+            raise ApiError(409, "plik już istnieje")
+        write_atomic(p, str(d.get("content", "")))
+        rel = rel_of(p)
+        manual = False
+        if rel.startswith("server/config/"):
+            dst = os.path.join(CONF["OVERLAY"], rel[len("server/"):])
+            # config manualny (jest w overlay) aktualizuje się razem z plikiem serwera
+            if d.get("overlay") or os.path.isfile(dst):
+                copy_owned(p, dst)
+                manual = True
+        elif d.get("overlay"):
+            raise ApiError(400, "manualne mogą być tylko pliki z server/config")
+        return self._send(200, {"ok": True, "manual": manual})
+
+    # --- configi manualne
+    def api_get_configs(self, q):
+        return self._send(200, configs_data())
+
+    def api_get_configs_search(self, q):
+        return self._send(200, config_search(q.get("q", "")))
+
+    def api_post_configs(self, q):
+        d = self._json()
+        op = d.get("op")
+        srv, ovl = CONF["SERVER_DIR"], CONF["OVERLAY"]
+        if op == "add-all":
+            for c in configs_data()["changed"]:
+                copy_owned(os.path.join(srv, c["path"]), os.path.join(ovl, c["path"]))
+            return self._send(200, {"ok": True})
+        rel = cfg_rel(d.get("path"))
+        s, o = os.path.join(srv, rel), os.path.join(ovl, rel)
+        if op == "add":
+            if not os.path.isfile(s):
+                raise ApiError(404, "nie ma takiego pliku na serwerze")
+            copy_owned(s, o)
+        elif op == "remove":
+            if not os.path.isfile(o):
+                raise ApiError(404, "to nie jest config manualny")
+            os.remove(o)
+            if d.get("revert"):
+                ver = read(os.path.join(CONF["STATE"], "version")).strip()
+                pk = os.path.join(CONF["GTNH_HOME"], "releases", ver, rel)
+                if os.path.isfile(pk):
+                    copy_owned(pk, s)
+        else:
+            raise ApiError(400, "nieznana operacja")
+        return self._send(200, {"ok": True})
+
+    # --- backupy ServerUtilities
+    def api_get_subackups(self, q):
+        sch = timer_info("backup")
+        return self._send(200, {"fields": su_config(), "exists": os.path.isfile(su_cfg_path()),
+                                "folder": rel_of(su_folder()) if su_folder().startswith(ROOT) else su_folder(),
+                                "backups": su_backups(), "gtnh": list_backups(), "gtnh_timer": sch,
+                                "running": bool(METRICS.snapshot()[0].get("ready"))})
+
+    def api_post_subackups_config(self, q):
+        changes = self._json().get("set") or {}
+        if not isinstance(changes, dict):
+            raise ApiError(400, "zły format")
+        su_save(changes)
+        return self._send(200, {"ok": True})
+
+    def api_get_subackups_download(self, q):
+        return self._file(su_backup_path(q.get("name")))
+
+    def api_post_subackups_delete(self, q):
+        os.remove(su_backup_path(self._json().get("name")))
+        return self._send(200, {"ok": True})
+
+    def api_post_files_mkdir(self, q):
+        p = safe_path(self._json().get("path"))
+        os.makedirs(p)
+        fix_owner(p)
+        return self._send(200, {"ok": True})
+
+    def api_post_files_rename(self, q):
+        d = self._json()
+        a, b = safe_path(d.get("from")), safe_path(d.get("to"))
+        if protected(a):
+            raise ApiError(403, "tego katalogu nie można przenieść")
+        if os.path.exists(b):
+            raise ApiError(409, "cel już istnieje")
+        os.rename(a, b)
+        return self._send(200, {"ok": True})
+
+    def api_post_files_delete(self, q):
+        p = safe_path(self._json().get("path"))
+        if protected(p):
+            raise ApiError(403, "tego katalogu nie można usunąć")
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        else:
+            os.remove(p)
+        return self._send(200, {"ok": True})
+
+    def api_put_files_upload(self, q):
+        d = safe_path(q.get("dir", ""))
+        name = os.path.basename(q.get("name", "").replace("\\", "/"))
+        self.audit_target = f"dir={q.get('dir', '')} name={name}"
+        if not os.path.isdir(d) or not name or name in (".", ".."):
+            self._drain()
+            raise ApiError(400, "nieprawidłowy cel")
+        self._save_body(safe_path(rel_of(os.path.join(d, name))))
+        return self._send(200, {"ok": True})
+
+    def api_get_files_download(self, q):
+        p = safe_path(q.get("path"))
+        if not os.path.isfile(p):
+            raise ApiError(400, "pobrać można tylko plik")
+        return self._file(p)
+
+
+USAGE = """Użycie: gtnh-web --user <polecenie>
+  list                                   lista kont
+  add <login> [--role R] [--password-stdin]   nowe konto (rola: viewer|operator|admin, domyślnie viewer)
+  passwd <login> [--password-stdin]      nowe hasło (bez --password-stdin: losowe, wypisane)
+  role <login> <rola>                    zmiana roli
+  disable|enable|del <login>             blokada / odblokowanie / usunięcie
+  init                                   pierwsze konto admin (z web.passwd albo losowe) → """ + CREDS_FILE + """
+  count                                  liczba kont"""
+
+
+def cli_user(argv):
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    def stdin_pw():
+        return sys.stdin.readline().rstrip("\r\n")
+    if not argv:
+        print(USAGE)
+        return 2
+    cmd, args = argv[0], argv[1:]
+    flag_stdin = "--password-stdin" in args
+    args = [a for a in args if a != "--password-stdin"]
+    role = None
+    if "--role" in args:
+        i = args.index("--role")
+        role = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+    try:
+        if cmd == "init":
+            pw = init_users()
+            if pw is None:
+                print(f"Konta już istnieją ({USERS_FILE}).")
+            else:
+                print(f"Utworzono konto admin. Dane logowania: {CREDS_FILE}")
+            return 0
+        users = load_users()
+        if cmd == "count":
+            print(len(users))
+            return 0
+        if cmd == "list":
+            if not users:
+                print("Brak kont. Utwórz: gtnh web user add <login> --role admin")
+            for k, v in sorted(users.items()):
+                print(f"{k:<20} {v.get('role', '?'):<9} {'WYŁĄCZONE' if v.get('disabled') else 'aktywne'}"
+                      f"  hasło zmienione {time.strftime('%Y-%m-%d %H:%M', time.localtime(v.get('pw_changed') or 0))}")
+            return 0
+        if not args:
+            print(USAGE)
+            return 2
+        login = args[0].strip().lower()
+        if cmd == "add":
+            pw = stdin_pw() if flag_stdin else gen_password()
+            user_add(users, login, role or "viewer", pw)
+            save_users(users)
+            print(f"✔ Utworzono {login} ({role or 'viewer'})" + ("" if flag_stdin else f"\n  hasło: {pw}"))
+        elif cmd == "passwd":
+            pw = stdin_pw() if flag_stdin else gen_password()
+            user_update(users, login, pw=pw)
+            save_users(users)
+            print(f"✔ Nowe hasło dla {login}" + ("" if flag_stdin else f": {pw}"))
+        elif cmd == "role":
+            if len(args) < 2:
+                print(USAGE)
+                return 2
+            user_update(users, login, role=args[1])
+            save_users(users)
+            print(f"✔ {login}: rola {args[1]}")
+        elif cmd in ("disable", "enable"):
+            user_update(users, login, disabled=cmd == "disable")
+            save_users(users)
+            print(f"✔ {login}: {'wyłączone' if cmd == 'disable' else 'włączone'}")
+        elif cmd in ("del", "delete", "rm"):
+            user_delete(users, login)
+            save_users(users)
+            print(f"✔ Usunięto {login}")
+        else:
+            print(USAGE)
+            return 2
+    except ApiError as e:
+        print(f"✘ {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--user":
+        sys.exit(cli_user(sys.argv[2:]))
+    port = int(CONF.get("WEB_PORT") or 8080)
+    bind = CONF.get("WEB_BIND") or "0.0.0.0"
+    if not os.path.exists(USERS_FILE) and hasattr(os, "geteuid") and os.geteuid() == 0:
+        init_users()
+    if not load_users():
+        print(f"Brak kont w {USERS_FILE} — utwórz: gtnh web user add <login> --role admin", flush=True)
+    threading.Thread(target=METRICS.loop, daemon=True).start()
+    srv = ThreadingHTTPServer((bind, port), Handler)
+    srv.daemon_threads = True
+    print(f"gtnh-web: http://{bind}:{port}/", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

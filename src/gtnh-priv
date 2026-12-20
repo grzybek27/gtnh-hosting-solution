@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  gtnh-priv — the only privileged entry point of the web dashboard.
+#
+#  The dashboard runs as the unprivileged user `gtnh-web`. Actions that need
+#  root (start/stop, update, backups, settings…) go through:
+#
+#      sudo -n /opt/gtnh/bin/gtnh-priv <gtnh arguments…>
+#
+#  Every call is checked against a fixed whitelist of argument shapes. A call
+#  that does not match is refused (exit 64) and logged. Accepted calls run
+#  `/opt/gtnh/bin/gtnh` in a transient systemd unit: outside the dashboard's
+#  sandbox and cgroup, so `self-update` can restart the dashboard without
+#  killing its own job.
+#
+#  Install: root:root 0755, plus /etc/sudoers.d/gtnh-web:
+#      gtnh-web ALL=(root) NOPASSWD: /opt/gtnh/bin/gtnh-priv *
+# =============================================================================
+set -Eeuo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8
+umask 0022
+
+GTNH=/opt/gtnh/bin/gtnh
+UPLOAD_DIR=/opt/gtnh/state/upload
+SET_KEYS=" JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT START_TIMEOUT BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE KEEP_RELEASES RESTART_WARN WEB_PORT WEB_BIND JVM_MODE "
+
+RE_BACKUP='^gtnh-[0-9]{8}-[0-9]{6}-[0-9A-Za-z.-]+-[a-z][a-z0-9]*\.tar\.zst$'
+RE_VERSION='^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.-]+)?$'
+RE_SPEC='^[A-Za-z0-9 ,:*./~-]{1,64}$'
+RE_PATTERN='^[]A-Za-z0-9._*?+[-]{1,128}$'
+RE_JAR='^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}\.jar$'
+
+refuse() {
+  logger -t gtnh-priv -p auth.warning "refused uid=${SUDO_UID:-?} args=$(printf '%q ' "${ARGV[@]}")" 2>/dev/null || true
+  echo "gtnh-priv: refused: $*" >&2
+  exit 64
+}
+# printable text, no control characters (newline, tab, ESC…), bounded length
+is_text() { local s=$1 max=$2; (( ${#s} >= 1 && ${#s} <= max )) && [[ $s != *[[:cntrl:]]* ]]; }
+nargs() { (( ${#ARGS[@]} == $1 )) || refuse "wrong number of arguments"; }
+
+# Validates ARGS (gtnh argv). On success RUN holds the final gtnh argv.
+validate() {
+  local -a a=("${ARGS[@]}")
+  local n=${#a[@]}
+  (( n >= 1 )) || refuse "no command"
+  RUN=("${a[@]}")
+  case ${a[0]} in
+    start|check|doctor|jvm|self-update) nargs 1 ;;
+    stop|restart)
+      (( n == 1 )) || { nargs 2; [[ ${a[1]} == --now ]] || refuse "bad option"; } ;;
+    backup)
+      nargs 4; [[ ${a[1]} == create && ${a[2]} == --tag && ${a[3]} == manual ]] || refuse "bad backup call" ;;
+    java)
+      nargs 2; [[ ${a[1]} == update ]] || refuse "bad java call" ;;
+    config)
+      nargs 3; [[ ${a[1]} == capture && ${a[2]} == --all ]] || refuse "bad config call" ;;
+    cmd)
+      nargs 2; is_text "${a[1]}" 256 || refuse "bad console command" ;;
+    set)
+      nargs 3
+      [[ $SET_KEYS == *" ${a[1]} "* ]] || refuse "key not allowed"
+      (( ${#a[2]} <= 256 )) && [[ ${a[2]} != *[[:cntrl:]]* ]] || refuse "bad value" ;;
+    schedule)
+      nargs 3
+      [[ ${a[1]} == backup || ${a[1]} == restart ]] || refuse "bad schedule target"
+      [[ ${a[2]} =~ $RE_SPEC ]] || refuse "bad schedule spec" ;;
+    mods)
+      (( n >= 2 )) || refuse "bad mods call"
+      case ${a[1]} in
+        disable|enable)
+          nargs 3; [[ ${a[2]} =~ $RE_PATTERN ]] || refuse "bad pattern" ;;
+        remove)
+          nargs 3; [[ ${a[2]} =~ $RE_JAR ]] || refuse "bad file name" ;;
+        add)
+          nargs 3; check_upload "${a[2]}" ;;
+        *) refuse "bad mods call" ;;
+      esac ;;
+    -y)
+      (( n >= 2 )) || refuse "bad call"
+      case ${a[1]} in
+        rebuild|cleanup) nargs 2 ;;
+        update)
+          (( n == 2 )) || { nargs 3; [[ ${a[2]} =~ $RE_VERSION ]] || refuse "bad version"; } ;;
+        backup)
+          nargs 4; [[ ${a[2]} == restore && ${a[3]} =~ $RE_BACKUP ]] || refuse "bad backup name" ;;
+        *) refuse "command not allowed" ;;
+      esac ;;
+    *) refuse "command not allowed" ;;
+  esac
+}
+
+# An uploaded jar: a plain regular file directly inside UPLOAD_DIR.
+check_upload() {
+  local p=$1 base=${1##*/}
+  [[ $p == "$UPLOAD_DIR/$base" ]] || refuse "upload must be in $UPLOAD_DIR"
+  [[ $base =~ $RE_JAR ]] || refuse "bad file name"
+  [[ -f $p && ! -L $p ]] || refuse "not a regular file"
+}
+
+# Inside the transient unit: copy the upload through an fd we verified, so
+# swapping the path for a symlink after the check cannot redirect the read.
+stage_upload() {
+  local p=$1 base=${1##*/} real tmp
+  exec 3<"$p" || refuse "cannot open upload"
+  real=$(readlink "/proc/self/fd/3")
+  [[ $real == "$UPLOAD_DIR/$base" && -f /proc/self/fd/3 ]] || refuse "upload changed during check"
+  (( $(stat -Lc %h /proc/self/fd/3) == 1 )) || refuse "hard-linked upload"
+  tmp=$(mktemp -d /run/gtnh-priv.XXXXXX)
+  STAGE=$tmp
+  cat <&3 > "$tmp/$base"; exec 3<&-
+  RUN=(mods add "$tmp/$base")
+}
+
+# Sourced (unit tests): define the functions only. sudo always executes.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
+ARGV=("$@")
+if [[ ${1:-} == --run ]]; then
+  # Second stage, started by systemd-run below: re-validate, then execute.
+  [[ $EUID -eq 0 ]] || refuse "must run as root"
+  shift; ARGV=("$@"); ARGS=("$@"); validate
+  STAGE=""
+  if [[ ${ARGS[0]} == mods && ${ARGS[1]} == add ]]; then
+    stage_upload "${ARGS[2]}"
+    trap 'rm -rf -- "$STAGE"' EXIT
+    rc=0; "$GTNH" "${RUN[@]}" || rc=$?
+    rm -f -- "${ARGS[2]}"
+    exit "$rc"
+  fi
+  exec "$GTNH" "${RUN[@]}"
+fi
+
+[[ $EUID -eq 0 ]] || { echo "gtnh-priv: run through sudo" >&2; exit 77; }
+# Optional leading `--lang pl|en`: language of gtnh's messages (panel UI language).
+MSG_LANG=en
+if [[ ${1:-} == --lang ]]; then
+  case ${2:-} in pl|en) MSG_LANG=$2 ;; *) refuse "bad language" ;; esac
+  shift 2
+fi
+ARGV=("$@"); ARGS=("$@"); validate
+logger -t gtnh-priv -p auth.info "uid=${SUDO_UID:-0} $(printf '%q ' "$@")" 2>/dev/null || true
+
+exec systemd-run --quiet --wait --pipe --collect --service-type=exec \
+  --unit="gtnh-priv-$(date +%s)-$$" \
+  --description="gtnh (web dashboard request)" \
+  -p KillMode=mixed -E LANG=C.UTF-8 -E TERM=dumb -E GTNH_LANG="$MSG_LANG" \
+  /opt/gtnh/bin/gtnh-priv --run "$@"

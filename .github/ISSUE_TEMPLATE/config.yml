@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GT New Horizons (modpack issues)
+    url: https://github.com/GTNewHorizons/GT-New-Horizons-Modpack/issues
+    about: Bugs in mods, recipes or quests belong to the GTNH team.

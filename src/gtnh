@@ -1,0 +1,2458 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  gtnh — menedżer serwera GT New Horizons (Proxmox LXC / Debian)
+#
+#  Układ katalogów (GTNH_HOME=/opt/gtnh):
+#    releases/<wersja>/   nietknięte, rozpakowane paczki serwerowe GTNH
+#    overlay/             TWOJE modyfikacje (przetrwają każdą aktualizację)
+#      mods/              dodatkowe jary modów
+#      mods-disabled.txt  wzorce (glob) modów z paczki do wyłączenia
+#      config/            pliki nadpisujące config/ z paczki (cały plik)
+#      config-set.txt     pojedyncze klucze w configach: plik|klucz|wartość
+#      root/              pliki kopiowane do katalogu głównego serwera
+#      hooks/post-build.d skrypty wykonywane po złożeniu instancji
+#    server/              działający serwer (świat, gracze, configi)
+#    java/<N>/            Java (Eclipse Temurin) instalowana per wersja główna
+#    backups/             backupy .tar.zst
+#    state/               stan narzędzia (wersja, lista plików zarządzanych…)
+# =============================================================================
+set -Eeuo pipefail
+shopt -s extglob
+umask 0002   # server/ and overlay/ are group-shared with the web dashboard
+
+GTNH_CLI_VERSION="0.1.0"
+CONF_FILE="${GTNH_CONF:-/etc/gtnh/gtnh.conf}"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+
+# ---------------------------------------------------------------- defaults ---
+GTNH_HOME=/opt/gtnh
+GTNH_USER=gtnh
+REPO_RAW="https://raw.githubusercontent.com/CHANGE_ME/gtnh-proxmox/main"
+GTNH_REPO=""               # owner/name on GitHub (empty = taken from REPO_RAW)
+UPDATE_CHANNEL=stable      # stable = signed releases | main = main branch, unsigned
+RELEASE_BASE=""            # testing only: alternative release URL
+# minisign public key that signs the releases (SHA256SUMS.minisig)
+SIGN_PUBKEY="CHANGE_ME"
+DOWNLOADS_PAGE="https://www.gtnewhorizons.com/downloads/"
+PACK_BASE_URL="https://downloads.gtnewhorizons.com/ServerPacks"
+JAVA_VERSION=auto          # auto = najnowsza wersja LTS wspierana przez paczkę
+HEAP=auto                  # auto | np. 10G | 10240M
+GC=auto                    # auto | g1 | zgc | shenandoah | pack
+COMPACT_HEADERS=auto       # auto (Java 25+) | yes | no
+HUGEPAGES=auto             # auto | yes | no (Transparent Huge Pages)
+JVM_EXTRA=""
+SERVER_ARGS="nogui"
+FML_AUTO_CONFIRM=no        # yes = zawsze -Dfml.queryResult=confirm
+STOP_TIMEOUT=240
+START_TIMEOUT=1200
+BACKUP_DIR=""
+BACKUP_KEEP=14             # ile backupów "auto" trzymać
+BACKUP_KEEP_UPDATE=3       # ile backupów "update" trzymać
+BACKUP_ZSTD_LEVEL=3
+BACKUP_EXCLUDE="logs crash-reports backups"
+BACKUP_HOOK=""             # polecenie po backupie, dostaje ścieżkę jako $1
+KEEP_RELEASES=2
+RESTART_WARN="300 60 30 10 5"
+PERSIST_CONFIG="JourneyMapServer"
+CONFIG_IGNORE="*.cache *.lock *.log *.bak *.tmp *.old"   # runtime files, never tracked as "changes"
+KEEP_ENTRIES="server.properties eula.txt whitelist.json ops.json banned-ips.json banned-players.json usercache.json serverutilities"
+JVM_MODE=pack              # pack = argumenty JVM z paczki GTNH | tuned = strojone przez gtnh | custom = ręczne
+JVM_CUSTOM_FILE=""         # pusty = $GTNH_HOME/overlay/jvm-custom.args
+WEB_PORT=8080              # panel WWW (gtnh web)
+# shellcheck disable=SC2034  # read by gtnh-web from the same config
+WEB_BIND=0.0.0.0
+WEB_PASSWD=/etc/gtnh/web.passwd   # stare jedno hasło, migrowane do WEB_USERS
+WEB_USERS=/etc/gtnh/web/users.json
+GTNH_LANG_ENV=${GTNH_LANG:-}  # environment wins over the config file (gtnh-priv --lang)
+GTNH_LANG=auto             # en | pl | auto (auto = Polish when LANG/LC_ALL is pl_*)
+
+# shellcheck disable=SC1090
+[[ -r $CONF_FILE ]] && . "$CONF_FILE"
+
+SERVER_DIR="$GTNH_HOME/server"
+REL_DIR="$GTNH_HOME/releases"
+DL_DIR="$GTNH_HOME/downloads"
+OVERLAY="$GTNH_HOME/overlay"
+JVM_CUSTOM_FILE="${JVM_CUSTOM_FILE:-$OVERLAY/jvm-custom.args}"
+STATE="$GTNH_HOME/state"
+JAVA_DIR="$GTNH_HOME/java"
+BACKUP_DIR="${BACKUP_DIR:-$GTNH_HOME/backups}"
+FIFO=/run/gtnh/console
+UNIT=gtnh.service
+ASSUME_YES=${ASSUME_YES:-0}
+
+# ------------------------------------------------------------------ output ---
+if [[ -t 1 ]]; then
+  C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[34m' C_D=$'\e[2m' C_0=$'\e[0m' C_BOLD=$'\e[1m'
+else
+  C_R="" C_G="" C_Y="" C_B="" C_D="" C_0="" C_BOLD=""
+fi
+info() { printf '%s›%s %s\n' "$C_B" "$C_0" "$*"; }
+ok()   { printf '%s✔%s %s\n' "$C_G" "$C_0" "$*"; }
+warn() { printf '%s!%s %s\n' "$C_Y" "$C_0" "$*" >&2; }
+die()  { printf '%s✘ %s%s\n' "$C_R" "$*" "$C_0" >&2; exit 1; }
+
+# ------------------------------------------------------------------ i18n ---
+# Messages are written in English. _t looks the English format string up in
+# PL_MSG (bottom of this file) and uses the Polish one when the language is
+# Polish. Formats are printf-style: _t "Backup ready: %s" "$size".
+declare -gA PL_MSG=()   # -g: stays global when sourced from a function (tests)
+GTNH_I18N=en
+[[ -n $GTNH_LANG_ENV ]] && GTNH_LANG=$GTNH_LANG_ENV
+case ${GTNH_LANG:-auto} in
+  pl) GTNH_I18N=pl ;;
+  en) ;;
+  *) [[ ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} == pl* ]] && GTNH_I18N=pl ;;
+esac
+_t() {
+  local f=$1; shift
+  [[ $GTNH_I18N == pl && -n ${PL_MSG[$f]+x} ]] && f=${PL_MSG[$f]}
+  # shellcheck disable=SC2059  # the format string is the message itself
+  printf -- "$f" "$@"
+}
+
+confirm() {
+  local q=$1 def=${2:-y} a hint
+  [[ $ASSUME_YES == 1 ]] && return 0
+  if [[ ! -t 0 ]]; then
+    [[ $def == y ]] && return 0
+    warn "$(_t 'Not confirmed: %s — no terminal, add -y to confirm.' "$q")"; return 1
+  fi
+  [[ $def == y ]] && hint=$(_t 'Y/n') || hint=$(_t 'y/N')
+  read -rp "$q [$hint] " a || true
+  a=${a:-$def}
+  [[ $a =~ ^[yYtT] ]]
+}
+
+need_root() { [[ $EUID -eq 0 ]] || die "$(_t 'This command requires root.')"; }
+in_list() { local x=$1; shift; local i; for i in "$@"; do [[ $i == "$x" ]] && return 0; done; return 1; }
+trim() { local s=$1; s=${s##+([[:space:]])}; s=${s%%+([[:space:]])}; printf '%s' "$s"; }
+# Append a line, adding the missing trailing newline first.
+append_line() { [[ -s $1 && -n $(tail -c1 "$1") ]] && echo >> "$1"; printf '%s\n' "$2" >> "$1"; }
+curl_progress() { [[ -t 2 ]] && echo --progress-bar || echo -sS; }
+fmt_secs() { local s=$1; if (( s >= 60 && s % 60 == 0 )); then echo "$((s/60)) min"; else echo "$s s"; fi; }
+
+state_get() { [[ -f $STATE/$1 ]] && cat "$STATE/$1"; }
+state_set() { mkdir -p "$STATE"; printf '%s\n' "$2" > "$STATE/$1"; chown "$GTNH_USER:" "$STATE/$1" 2>/dev/null || true; }
+
+# --------------------------------------------------------------- service ----
+svc_state() { systemctl show -p ActiveState --value "$UNIT" 2>/dev/null || echo unknown; }
+main_pid() { systemctl show -p MainPID --value "$UNIT" 2>/dev/null || echo 0; }
+running() { local p; p=$(main_pid); [[ -n $p && $p != 0 ]] && [[ -p $FIFO ]]; }
+
+send_cmd() {
+  running || die "$(_t 'Server is not running.')"
+  printf '%s\n' "$*" > "$FIFO"
+}
+
+# Journal follower: J_CURSOR/J_SINCE kept in globals, J_NEW holds the new lines.
+J_CURSOR="" J_SINCE=0 J_NEW=""
+j_init() {
+  J_SINCE=$(date +%s)
+  J_CURSOR=$(journalctl -u "$UNIT" -n1 --show-cursor -o cat -q --no-pager 2>/dev/null \
+             | sed -n 's/^-- cursor: //p' | tail -n1 || true)
+}
+j_read() {
+  local out c
+  if [[ -n $J_CURSOR ]]; then
+    out=$(journalctl -u "$UNIT" --after-cursor="$J_CURSOR" --show-cursor -o cat -q --no-pager 2>/dev/null || true)
+  else
+    out=$(journalctl -u "$UNIT" --since="@$J_SINCE" --show-cursor -o cat -q --no-pager 2>/dev/null || true)
+  fi
+  c=$(sed -n 's/^-- cursor: //p' <<<"$out" | tail -n1 || true)
+  [[ -n $c ]] && J_CURSOR=$c
+  J_NEW=$(grep -v '^-- cursor: ' <<<"$out" || true)
+}
+# wait_log <regex> <timeout> [show]  → 0 found, 1 timeout, 2 server died
+wait_log() {
+  local pat=$1 show=${3:-} end=$((SECONDS + $2))
+  while (( SECONDS < end )); do
+    j_read
+    [[ -n $show && -n $J_NEW ]] && printf '%s\n' "$J_NEW"
+    grep -qE -- "$pat" <<<"$J_NEW" && return 0
+    case $(svc_state) in active|activating|reloading) ;; *) return 2 ;; esac
+    # in ExecStartPost the unit stays "activating" even after java died
+    [[ -n ${WAIT_NEED_PID:-} && $(systemctl show -p MainPID --value "$UNIT" 2>/dev/null) == 0 ]] && return 2
+    sleep 1
+  done
+  return 1
+}
+
+players_online() {
+  running || { echo 0; return; }
+  j_init; send_cmd "list"
+  wait_log 'There are [0-9]+' 30 >/dev/null || true   # right after start GTNH may take ~15 s to answer
+  local n; n=$(grep -oE 'There are [0-9]+' <<<"$J_NEW" | grep -oE '[0-9]+' | head -n1 || true)
+  echo "${n:-?}"
+}
+
+countdown() {
+  local what=$1 n
+  running || return 0
+  # Still starting (no "Done" yet): nobody can have joined.
+  if [[ $(svc_state) == activating ]]; then info "$(_t 'Server is still starting — no countdown.')"; return 0; fi
+  n=$(players_online)
+  if [[ $n == 0 ]]; then info "$(_t 'No players online — no countdown.')"; return 0; fi
+  local -a t; read -ra t <<<"$(tr ' ' '\n' <<<"$RESTART_WARN" | sort -rn | tr '\n' ' ')"
+  local i next
+  for ((i = 0; i < ${#t[@]}; i++)); do
+    next=${t[i+1]:-0}
+    send_cmd "say $(_t '[Server] %s in %s' "$what" "$(fmt_secs "${t[i]}")")"
+    info "$(_t '%s in %s (players: %s)' "$what" "$(fmt_secs "${t[i]}")" "$n")"
+    sleep $(( t[i] - next ))
+  done
+  send_cmd "say $(_t '[Server] %s — NOW' "$what")"
+  sleep 1
+}
+
+server_start() {
+  need_root
+  if running; then info "$(_t 'Server is already running.')"; return 0; fi
+  [[ -n $(state_get version) ]] || die "$(_t 'Server is not installed (run: gtnh update).')"
+  j_init
+  # Start limits guard against crash loops, not against deliberate admin starts.
+  systemctl reset-failed "$UNIT" 2>/dev/null || true
+  systemctl start --no-block "$UNIT"
+  sleep 1
+  [[ $(svc_state) == failed ]] && die "$(_t 'Failed to start the service — check: systemctl status gtnh')"
+  info "$(_t 'Starting the server… (GTNH usually takes 1–5 min to start)')"
+  if [[ -t 1 || ${1:-} == wait ]]; then   # wait: also when not on a terminal (update steps)
+    [[ -t 1 ]] && info "${C_D}$(_t 'Ctrl-C stops watching; the server keeps starting.')${C_0}"
+    local rc=0 show=""; [[ -t 1 ]] && show=show
+    wait_log 'Done \(' "$START_TIMEOUT" $show || rc=$?
+    case $rc in
+      0) ok "$(_t 'Server ready.')" ;;
+      1) [[ ${1:-} == wait ]] && die "$(_t 'Server did not report ready within %ss.' "$START_TIMEOUT")"
+         warn "$(_t 'Server did not report ready within %ss.' "$START_TIMEOUT")" ;;
+      *) die "$(_t 'Server stopped during startup — check: gtnh logs')" ;;
+    esac
+  fi
+}
+
+server_stop() {
+  need_root
+  local mode=${1:-warn}
+  if ! running && [[ $(svc_state) != activating ]]; then info "$(_t 'Server is not running.')"; return 0; fi
+  [[ $mode == warn ]] && countdown "$(_t 'Server shutdown')"
+  info "$(_t 'Stopping the server (saving the world)…')"
+  systemctl stop "$UNIT"
+  ok "$(_t 'Stopped.')"
+}
+
+# ------------------------------------------------------------------- java ---
+java_arch() {
+  case $(uname -m) in
+    x86_64|amd64) echo x64 ;;
+    aarch64|arm64) echo aarch64 ;;
+    *) die "$(_t 'Unsupported architecture: %s' "$(uname -m)")" ;;
+  esac
+}
+release_java_max() {
+  local v=${1:-$(state_get version)} m=""
+  [[ -n $v && -f $REL_DIR/$v/.gtnh-release ]] && m=$(sed -n 's/^JAVA_MAX=//p' "$REL_DIR/$v/.gtnh-release")
+  echo "${m:-25}"
+}
+java_for_version() {
+  if [[ $JAVA_VERSION != auto ]]; then echo "$JAVA_VERSION"; return; fi
+  local j; j=$(release_java_max "${1:-}")
+  while (( j > 17 && (j - 17) % 4 != 0 )); do j=$((j - 1)); done   # LTS: 17, 21, 25, 29…
+  echo "$j"
+}
+# shellcheck disable=SC2120  # optional pack version argument
+java_home() { echo "$JAVA_DIR/$(java_for_version "${1:-}")"; }
+
+java_install() {
+  need_root
+  local ver=$1 arch json="" img link sum rel tmp
+  arch=$(java_arch)
+  for img in jre jdk; do
+    json=$(curl -fsSL --retry 3 "https://api.adoptium.net/v3/assets/latest/$ver/hotspot?architecture=$arch&image_type=$img&os=linux&vendor=eclipse" 2>/dev/null || true)
+    [[ $(jq 'length' <<<"${json:-[]}" 2>/dev/null || echo 0) -gt 0 ]] && break
+    json=""
+  done
+  [[ -n $json ]] || die "$(_t 'Temurin %s (%s) not found in the Adoptium API.' "$ver" "$arch")"
+  link=$(jq -r '.[0].binary.package.link' <<<"$json")
+  sum=$(jq -r '.[0].binary.package.checksum' <<<"$json")
+  rel=$(jq -r '.[0].release_name' <<<"$json")
+  if [[ -f $JAVA_DIR/$ver/.release_name && $(cat "$JAVA_DIR/$ver/.release_name") == "$rel" ]]; then
+    ok "$(_t 'Java %s is up to date (%s).' "$ver" "$rel")"; return 0
+  fi
+  info "$(_t 'Downloading %s (%s, %s)…' "$rel" "$img" "$arch")"
+  mkdir -p "$JAVA_DIR"
+  tmp=$(mktemp -d "$JAVA_DIR/.dl.XXXXXX")
+  curl -fL --retry 5 "$(curl_progress)" -o "$tmp/java.tar.gz" "$link"
+  echo "$sum  $tmp/java.tar.gz" | sha256sum -c --quiet - || { rm -rf "$tmp"; die "$(_t 'Java checksum mismatch.')"; }
+  mkdir "$tmp/x"
+  tar -xzf "$tmp/java.tar.gz" -C "$tmp/x" --strip-components=1
+  echo "$rel" > "$tmp/x/.release_name"
+  [[ -d $JAVA_DIR/$ver ]] && mv "$JAVA_DIR/$ver" "$tmp/old"
+  mv "$tmp/x" "$JAVA_DIR/$ver"
+  rm -rf "$tmp"
+  chmod -R a+rX "$JAVA_DIR/$ver"
+  ok "$(_t 'Installed %s → %s' "$rel" "$JAVA_DIR/$ver")"
+  if running; then info "$(_t 'The new Java takes effect after a server restart.')"; fi
+  return 0
+}
+ensure_java() {
+  local v; v=$(java_for_version "${1:-}")
+  [[ -x $JAVA_DIR/$v/bin/java ]] || java_install "$v"
+}
+
+# -------------------------------------------------------------------- jvm ---
+mem_total_mb() { awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo; }
+heap_mb() {
+  local h=$HEAP
+  case $h in
+    auto)
+      local t r cap=16384; t=$(mem_total_mb)
+      # JVM needs ~1–1.5 GB beyond the heap (metaspace, code cache, threads) + OS, backups, panel
+      r=$(( 1536 + t / 8 )); (( r < 2560 )) && r=2560
+      h=$(( t - r ))
+      # ZGC needs more off-heap headroom
+      if [[ $GC == zgc ]] || { [[ $GC == auto ]] && (( h >= 12288 )); }; then
+        r=$(( t / 4 )); (( r < 3072 )) && r=3072; h=$(( t - r ))
+      fi
+      (( h > cap )) && h=$cap
+      (( h < 4096 )) && h=4096
+      echo $(( h / 512 * 512 )) ;;
+    *[gG]) echo $(( ${h%[gG]} * 1024 )) ;;
+    *[mM]) echo "${h%[mM]}" ;;
+    *) die "$(_t 'Invalid HEAP value: %s' "$h")" ;;
+  esac
+}
+effective_gc() {
+  local h=$1
+  if [[ $GC == auto ]]; then (( h >= 12288 )) && echo zgc || echo g1; else echo "$GC"; fi
+}
+java_major() { local j; j=$(basename "$(java_home)"); echo "${j%%.*}"; }
+
+# Fills JVM_ARGS (array) and LAUNCH_JAR. Writes $STATE/pack-jvm.args.
+jvm_build_args() {
+  local heap gc jmaj
+  heap=$(heap_mb); gc=$(effective_gc "$heap"); jmaj=$(java_major)
+  JVM_ARGS=()
+  LAUNCH_JAR=""
+  if [[ -f $SERVER_DIR/lwjgl3ify-forgePatches.jar ]]; then
+    LAUNCH_JAR=lwjgl3ify-forgePatches.jar
+  else
+    LAUNCH_JAR=$(cd "$SERVER_DIR" && ls -1 forge-1.7.10-*universal*.jar 2>/dev/null | head -n1 || true)
+  fi
+  [[ -n $LAUNCH_JAR ]] || die "$(_t 'Launch jar not found in %s' "$SERVER_DIR")"
+
+  # JVM_MODE=pack: argumenty dokładnie jak w skrypcie startowym paczki (tylko heap z HEAP).
+  # JVM_MODE=custom: argumenty z $JVM_CUSTOM_FILE (jeden na linię), bez żadnych dodatków.
+  # JVM_MODE=tuned: argumenty paczki bez GC + strojony GC/heap gtnh (poniżej).
+  if [[ $JVM_MODE == custom ]]; then
+    [[ -s $JVM_CUSTOM_FILE ]] || die "$(_t 'JVM_MODE=custom, but %s is empty.' "$JVM_CUSTOM_FILE")"
+    JVM_ARGS=("@$JVM_CUSTOM_FILE")
+    [[ $FML_AUTO_CONFIRM == yes || -f $STATE/confirm-once ]] && JVM_ARGS+=(-Dfml.queryResult=confirm)
+    return 0
+  fi
+  if [[ $JVM_MODE == pack ]]; then
+    local sh line tok t; local -a toks=() out=()
+    for sh in "$SERVER_DIR/startserver-java9.sh" "$SERVER_DIR/startserver.sh"; do
+      [[ -f $sh ]] || continue
+      line=$(grep -m1 -E '(^|[[:space:]/"])java"?[[:space:]].*-jar' "$sh" || true)
+      [[ -n $line ]] && break
+    done
+    if [[ -n $line ]]; then
+      read -ra toks <<<"${line#*java}"
+      for tok in "${toks[@]}"; do
+        tok=${tok#\"}; tok=${tok%\"}
+        [[ $tok == -jar ]] && break
+        [[ -z $tok || $tok == -Xm[sxn]* ]] && continue
+        # java does not expand an @argfile inside another @argfile: inline it
+        if [[ $tok == @* ]]; then
+          local af=${tok#@}; [[ $af == /* ]] || af="$SERVER_DIR/$af"
+          [[ -f $af ]] && while IFS= read -r t; do out+=("$t"); done < <(tr -s ' \t\r' '\n' < "$af" | grep -vE '^(-Xm[sxn].*)?$')
+          continue
+        fi
+        out+=("$tok")
+      done
+    elif [[ -f $SERVER_DIR/java9args.txt ]]; then
+      out=(-Dfml.readTimeout=180)
+      while IFS= read -r tok; do out+=("$tok"); done < <(tr -s ' \t\r' '\n' < "$SERVER_DIR/java9args.txt" | grep -vE '^(-Xm[sxn].*)?$')
+    fi
+    printf '%s\n' "${out[@]}" > "$STATE/pack-jvm.args"
+    chown "$GTNH_USER:" "$STATE/pack-jvm.args" 2>/dev/null || true
+    JVM_ARGS=("-Xms${heap}M" "-Xmx${heap}M" "@$STATE/pack-jvm.args")
+    [[ $FML_AUTO_CONFIRM == yes || -f $STATE/confirm-once ]] && JVM_ARGS+=(-Dfml.queryResult=confirm)
+    # shellcheck disable=SC2206
+    [[ -n $JVM_EXTRA ]] && JVM_ARGS+=($JVM_EXTRA)
+    return 0
+  fi
+
+  if [[ -f $SERVER_DIR/java9args.txt ]]; then
+    # Pack args minus heap/GC selection (ours win, and two GCs would be fatal).
+    local filt='^(-Xm[sxn].*|-XX:[+-]Use[A-Za-z]*GC|-XX:[+-]ZGenerational|-XX:[+-]AlwaysPreTouch)$'
+    [[ $gc == pack ]] && filt='^(-Xm[sxn].*)$'
+    tr -s ' \t\r' '\n' < "$SERVER_DIR/java9args.txt" | grep -vE "$filt" | grep -v '^$' > "$STATE/pack-jvm.args" || true
+    chown "$GTNH_USER:" "$STATE/pack-jvm.args" 2>/dev/null || true
+    JVM_ARGS+=("@$STATE/pack-jvm.args")
+  fi
+
+  JVM_ARGS+=("-Xms${heap}M" "-Xmx${heap}M")
+  case $gc in
+    g1)
+      local nsp=30 nmx=40 reg=8M res=20 ihop=15
+      (( heap >= 12288 )) && { nsp=40; nmx=50; reg=16M; res=15; ihop=20; }
+      JVM_ARGS+=(-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200
+        -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch
+        "-XX:G1NewSizePercent=$nsp" "-XX:G1MaxNewSizePercent=$nmx" "-XX:G1HeapRegionSize=$reg"
+        "-XX:G1ReservePercent=$res" -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4
+        "-XX:InitiatingHeapOccupancyPercent=$ihop" -XX:G1MixedGCLiveThresholdPercent=90
+        -XX:SurvivorRatio=32 -XX:MaxTenuringThreshold=1) ;;
+    zgc)
+      JVM_ARGS+=(-XX:+UseZGC -XX:+AlwaysPreTouch -XX:+DisableExplicitGC)
+      (( jmaj >= 21 && jmaj < 23 )) && JVM_ARGS+=(-XX:+ZGenerational) ;;
+    shenandoah)
+      JVM_ARGS+=(-XX:+UseShenandoahGC -XX:+AlwaysPreTouch -XX:+DisableExplicitGC)
+      (( jmaj >= 25 )) && JVM_ARGS+=(-XX:ShenandoahGCMode=generational) ;;
+    pack) ;;
+    *) die "$(_t 'Unknown GC: %s' "$gc")" ;;
+  esac
+  JVM_ARGS+=(-XX:+PerfDisableSharedMem)
+
+  if [[ $HUGEPAGES == yes ]] || { [[ $HUGEPAGES == auto ]] && grep -qE '\[(madvise|always)\]' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null; }; then
+    JVM_ARGS+=(-XX:+UseTransparentHugePages)
+  fi
+  if [[ $COMPACT_HEADERS == yes ]] || { [[ $COMPACT_HEADERS == auto ]] && (( jmaj >= 25 )); }; then
+    JVM_ARGS+=(-XX:+UseCompactObjectHeaders)
+  fi
+  JVM_ARGS+=(-Dfml.readTimeout=180 -Dfile.encoding=UTF-8 -Duser.language=en)
+  if [[ $FML_AUTO_CONFIRM == yes || -f $STATE/confirm-once ]]; then
+    JVM_ARGS+=(-Dfml.queryResult=confirm)
+  fi
+  # shellcheck disable=SC2206
+  [[ -n $JVM_EXTRA ]] && JVM_ARGS+=($JVM_EXTRA)
+  return 0
+}
+
+# ------------------------------------------------------- internal (systemd) --
+cmd__pre_start() {
+  grep -qs '^eula=true' "$SERVER_DIR/eula.txt" \
+    || die "$(_t 'Minecraft EULA not accepted (gtnh eula accept).')"
+  [[ -x $(java_home)/bin/java ]] || die "$(_t 'Java %s is missing — run: gtnh java update' "$(java_for_version)")"
+  rm -f "$FIFO"; mkfifo -m 0660 "$FIFO"
+}
+cmd__launch() {
+  cd "$SERVER_DIR"
+  jvm_build_args
+  rm -f "$STATE/confirm-once" 2>/dev/null || true
+  echo "[gtnh] $(java_home)/bin/java ${JVM_ARGS[*]} -jar $LAUNCH_JAR $SERVER_ARGS"
+  # O_RDWR keeps the FIFO open forever: no EOF when a writer disconnects.
+  exec 0<>"$FIFO"
+  # shellcheck disable=SC2086
+  exec "$(java_home)/bin/java" "${JVM_ARGS[@]}" -jar "$LAUNCH_JAR" $SERVER_ARGS
+}
+cmd__post_start() {
+  J_SINCE=$(( $(date +%s) - 5 )); J_CURSOR=""
+  WAIT_NEED_PID=1 wait_log 'Done \(' "$START_TIMEOUT" || exit 0
+  if [[ ! -f $STATE/config-baseline.sha256 ]]; then
+    ( cd "$SERVER_DIR" && find config -type f -print0 | sort -z | xargs -0 -r sha256sum ) \
+      > "$STATE/config-baseline.sha256" 2>/dev/null || true
+  fi
+}
+cmd__stop() {
+  local pid=${1:-0}
+  [[ -n $pid && $pid != 0 ]] && kill -0 "$pid" 2>/dev/null || exit 0
+  [[ -p $FIFO ]] && printf 'stop\n' > "$FIFO"
+  local end=$((SECONDS + STOP_TIMEOUT))
+  while kill -0 "$pid" 2>/dev/null && (( SECONDS < end )); do sleep 1; done
+  exit 0
+}
+
+# ---------------------------------------------------------------- releases ---
+# Sets T_VER T_URL T_FILE T_NAME T_JAVA_MAX
+resolve_target() {
+  local arg=${1:-}
+  T_VER="" T_URL="" T_FILE="" T_NAME="" T_JAVA_MAX=""
+  if [[ -z $arg || $arg == latest ]]; then
+    T_NAME=$(curl -fsSL --retry 3 "$DOWNLOADS_PAGE" 2>/dev/null \
+      | grep -oE 'GT_New_Horizons_[0-9][^_"/<> ]*_Server_Java_17[-_][0-9]+\.zip' \
+      | sort -uV | tail -n1 || true)
+    [[ -n $T_NAME ]] || die "$(_t 'Could not determine the latest version — specify it, e.g.: gtnh update 2.9.3')"
+    T_URL="$PACK_BASE_URL/$T_NAME"
+  elif [[ -f $arg ]]; then
+    T_FILE=$(readlink -f "$arg"); T_NAME=${T_FILE##*/}
+  elif [[ $arg =~ ^https?:// ]]; then
+    T_URL=$arg; T_NAME=${arg##*/}; T_NAME=${T_NAME%%\?*}
+  else
+    local s
+    for s in 17-27 17-26 17-25 17-24 17-23 17-22 17-21 17_20 17-20; do
+      if curl -fsL -r 0-0 -o /dev/null "$PACK_BASE_URL/GT_New_Horizons_${arg}_Server_Java_${s}.zip" 2>/dev/null; then
+        T_NAME="GT_New_Horizons_${arg}_Server_Java_${s}.zip"; break
+      fi
+    done
+    [[ -n $T_NAME ]] || die "$(_t 'GTNH server pack %s not found (Java 17+).' "$arg")"
+    T_URL="$PACK_BASE_URL/$T_NAME"
+  fi
+  [[ $T_NAME == *_Server_Java_8* || $T_NAME =~ _Server\.zip$ ]] && die "$(_t 'Java 8 packs are not supported — use the Java 17+ variant.')"
+  T_VER=$(sed -nE 's/^GT_New_Horizons_([^_]+)_Server_.*/\1/p' <<<"$T_NAME")
+  [[ -n $T_VER ]] || T_VER=${GTNH_FORCE_VERSION:-}
+  [[ -n $T_VER ]] || die "$(_t "Could not detect the version from the name '%s' (set GTNH_FORCE_VERSION=x.y.z)." "$T_NAME")"
+  T_JAVA_MAX=$(sed -nE 's/.*_Java_17[-_]([0-9]+)\.zip$/\1/p' <<<"$T_NAME")
+  T_JAVA_MAX=${T_JAVA_MAX:-25}
+}
+
+fetch_release() {
+  local dst="$REL_DIR/$T_VER"
+  if [[ -d $dst ]]; then info "$(_t 'Pack %s is already downloaded.' "$T_VER")"; return 0; fi
+  mkdir -p "$DL_DIR" "$REL_DIR"
+  local zip downloaded=0
+  if [[ -n $T_FILE ]]; then
+    zip=$T_FILE
+  else
+    zip="$DL_DIR/$T_NAME"
+    if [[ ! -s $zip ]]; then
+      info "$(_t 'Downloading %s…' "$T_NAME")"
+      curl -fL --retry 5 --retry-delay 3 -C - "$(curl_progress)" -o "$zip.part" "$T_URL"
+      mv "$zip.part" "$zip"
+    fi
+    downloaded=1
+  fi
+  info "$(_t 'Verifying the archive…')"
+  unzip -tq "$zip" >/dev/null 2>&1 || { (( downloaded )) && rm -f "$zip"; die "$(_t 'The archive is corrupted.')"; }
+  local tmp="$REL_DIR/.extract-$T_VER" root
+  rm -rf "$tmp"; mkdir -p "$tmp"
+  unzip -q "$zip" -d "$tmp"
+  if [[ -d $tmp/mods ]]; then
+    root=$tmp
+  else
+    root=$(find "$tmp" -mindepth 2 -maxdepth 2 -type d -name mods -printf '%h\n' | head -n1)
+    [[ -n $root ]] || { rm -rf "$tmp"; die "$(_t 'The archive does not look like a GTNH server pack.')"; }
+  fi
+  mv "$root" "$dst"
+  rm -rf "$tmp"
+  printf 'VERSION=%s\nJAVA_MAX=%s\nSOURCE=%s\nFETCHED=%s\n' "$T_VER" "$T_JAVA_MAX" "${T_URL:-$T_FILE}" "$(date -Is)" > "$dst/.gtnh-release"
+  chmod -R a+rX "$dst"
+  (( downloaded )) && rm -f "$zip"
+  ok "$(_t 'Pack %s ready (%s).' "$T_VER" "$(du -sh "$dst" | cut -f1)")"
+}
+
+prune_releases() {
+  local cur prev v
+  cur=$(state_get version || true); prev=$(state_get previous_version || true)
+  local -a all; mapfile -t all < <(find "$REL_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort -V)
+  local keep=$KEEP_RELEASES n=${#all[@]}
+  for v in "${all[@]}"; do
+    (( n <= keep )) && break
+    [[ $v == "$cur" || $v == "$prev" ]] && continue
+    rm -rf "${REL_DIR:?}/$v"; n=$((n - 1)); info "$(_t 'Removed old pack %s' "$v")"
+  done
+}
+
+# ------------------------------------------------------------------- build ---
+cfg_apply_one() {  # <file> <key> <value>
+  local f=$1 tmp rc=0
+  [[ -f $f ]] || { warn "$(_t 'config-set: file %s not found' "${f#"$SERVER_DIR"/}")"; return 1; }
+  tmp=$(mktemp)
+  K=$2 V=$3 awk '
+    BEGIN { key = ENVIRON["K"]; val = ENVIRON["V"]; n = 0 }
+    {
+      line = $0
+      if (match(line, /^[ \t]*[A-Za-z]:/)) {
+        pre = substr(line, 1, RLENGTH); rest = substr(line, RLENGTH + 1); eq = index(rest, "=")
+        if (eq > 0) { name = substr(rest, 1, eq - 1); gsub(/^"|"$/, "", name)
+          if (name == key) { print pre substr(rest, 1, eq) val; n++; next } }
+      } else if (line !~ /^[ \t]*#/ && (eq = index(line, "=")) > 0) {
+        name = substr(line, 1, eq - 1); gsub(/^[ \t]+|[ \t]+$/, "", name)
+        if (name == key) { print name "=" val; n++; next }
+      }
+      print
+    }
+    END { exit (n > 0 ? 0 : 3) }' "$f" > "$tmp" || rc=$?
+  if (( rc == 0 )); then cat "$tmp" > "$f"; else warn "$(_t "config-set: key '%s' not found in %s" "$2" "${f#"$SERVER_DIR"/}")"; fi
+  rm -f "$tmp"
+  return $rc
+}
+cfg_apply_all() {
+  local f="$OVERLAY/config-set.txt" line p k v
+  [[ -f $f ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    IFS='|' read -r p k v <<<"$line"
+    cfg_apply_one "$SERVER_DIR/$(trim "$p")" "$(trim "$k")" "$(trim "$v")" || true
+  done < "$f"
+}
+
+build_instance() {
+  local ver=$1 rel="$REL_DIR/$1" srv=$SERVER_DIR managed="$STATE/managed.list"
+  [[ -d $rel ]] || die "$(_t 'Pack %s not found in %s' "$ver" "$REL_DIR")"
+  running && die "$(_t 'Stop the server before rebuilding.')"
+  info "$(_t 'Building GTNH %s instance…' "$ver")"
+  mkdir -p "$srv" "$STATE"
+
+  local keep_tmp p; keep_tmp=$(mktemp -d "$GTNH_HOME/.persist.XXXXXX")
+  for p in $PERSIST_CONFIG; do [[ -e $srv/config/$p ]] && cp -a "$srv/config/$p" "$keep_tmp/"; done
+
+  # 1) remove everything the previous build installed
+  local e
+  if [[ -f $managed ]]; then
+    while IFS= read -r e; do
+      [[ -n $e && $e != */* && $e != . && $e != .. ]] && rm -rf -- "${srv:?}/$e"
+    done < "$managed"
+  else
+    for e in config libraries mods resources scripts java9args.txt lwjgl3ify-forgePatches.jar startserver-java9.sh startserver-java9.bat; do
+      rm -rf -- "${srv:?}/$e"
+    done
+  fi
+
+  # 2) copy pristine release
+  : > "$managed.new"
+  local entry name
+  shopt -s dotglob nullglob
+  for entry in "$rel"/*; do
+    name=${entry##*/}
+    [[ $name == .gtnh-release ]] && continue
+    # shellcheck disable=SC2086
+    if in_list "$name" $KEEP_ENTRIES; then
+      [[ -e $srv/$name ]] || cp -a "$entry" "$srv/$name"
+      continue
+    fi
+    rm -rf -- "${srv:?}/$name"
+    cp -a --reflink=auto "$entry" "$srv/$name"
+    echo "$name" >> "$managed.new"
+  done
+  shopt -u dotglob nullglob
+
+  # 3) overlay: disabled mods → extra mods → config → root
+  local pat n f
+  if [[ -f $OVERLAY/mods-disabled.txt ]]; then
+    while IFS= read -r pat || [[ -n $pat ]]; do
+      pat=$(trim "${pat%%#*}"); [[ -z $pat ]] && continue
+      n=0
+      while IFS= read -r -d '' f; do rm -f -- "$f"; n=$((n + 1)); echo "  − ${f#"$srv"/}"; done \
+        < <(find "$srv/mods" -type f -iname "$pat" -print0)
+      (( n > 0 )) || warn "$(_t "mods-disabled: pattern '%s' matches no mod" "$pat")"
+    done < "$OVERLAY/mods-disabled.txt"
+  fi
+  # overlay/client/ belongs to the Prism client generator (panel) and never reaches the server
+  if [[ -d $OVERLAY/mods ]] && [[ -n $(ls -A "$OVERLAY/mods" 2>/dev/null) ]]; then
+    cp -a "$OVERLAY/mods/." "$srv/mods/"
+    find "$OVERLAY/mods" -type f -name '*.jar' -printf '  + mods/%P\n'
+  fi
+  [[ -d $OVERLAY/config ]] && cp -a "$OVERLAY/config/." "$srv/config/"
+  [[ -d $OVERLAY/root ]] && cp -a "$OVERLAY/root/." "$srv/"
+  for p in $PERSIST_CONFIG; do
+    if [[ -e $keep_tmp/$p ]]; then rm -rf -- "${srv:?}/config/$p"; cp -a "$keep_tmp/$p" "$srv/config/"; fi
+  done
+  rm -rf "$keep_tmp"
+  cfg_apply_all
+
+  # 4) hooks
+  local h
+  for h in "$OVERLAY"/hooks/post-build.d/*; do
+    [[ -f $h && -x $h ]] || continue
+    info "Hook: ${h##*/}"
+    SERVER_DIR=$srv GTNH_VERSION=$ver GTNH_HOME=$GTNH_HOME "$h" || warn "$(_t 'Hook %s failed' "${h##*/}")"
+  done
+
+  mv "$managed.new" "$managed"
+  state_set version "$ver"
+  rm -f "$STATE/config-baseline.sha256"
+  chown -R "$GTNH_USER:$GTNH_USER" "$STATE"; fix_perms
+  ok "$(_t 'Instance %s built (%s mods).' "$ver" "$(find "$srv/mods" -name '*.jar' | wc -l)")"
+}
+
+# -------------------------------------------------------- config tracking ---
+# Lists config files modified since the first boot of the current build.
+config_filter_ignored() {
+  local f p skip; local -a pats; read -ra pats <<<"$CONFIG_IGNORE"  # read -a: no glob expansion
+  while IFS= read -r f; do
+    skip=0
+    # shellcheck disable=SC2053  # $p is a glob on purpose
+    for p in "${pats[@]}"; do [[ ${f% (nowy)} == $p || ${f% (nowy)} == */$p ]] && { skip=1; break; }; done
+    (( skip )) || echo "$f"
+  done
+}
+config_changes() {
+  local base="$STATE/config-baseline.sha256"
+  [[ -f $base ]] || return 0
+  { ( cd "$SERVER_DIR" && sha256sum -c --quiet "$base" 2>/dev/null | sed -n 's/: FAILED$//p' ) || true
+    ( cd "$SERVER_DIR" && comm -13 <(cut -c67- "$base" | sort) <(find config -type f | sort) | sed 's/$/ (nowy)/' ) || true
+  } | config_filter_ignored
+}
+config_uncaptured() {  # changes not already identical in overlay
+  local f rel
+  while IFS= read -r f; do
+    f=${f% (nowy)}; rel=${f#config/}
+    [[ -f $OVERLAY/config/$rel ]] && cmp -s "$OVERLAY/config/$rel" "$SERVER_DIR/$f" && continue
+    # carried over by build_instance anyway
+    local p skip=0; for p in $PERSIST_CONFIG; do [[ $rel == "$p" || $rel == "$p"/* ]] && skip=1; done
+    (( skip )) && continue
+    echo "$f"
+  done < <(config_changes)
+}
+config_capture_files() {
+  local f
+  for f in "$@"; do
+    f=${f#./}; [[ $f == config/* ]] || f="config/$f"
+    [[ -f $SERVER_DIR/$f ]] || { warn "$(_t 'File %s not found' "$f")"; continue; }
+    mkdir -p "$(dirname "$OVERLAY/$f")"
+    cp -a "$SERVER_DIR/$f" "$OVERLAY/$f"
+    ok "$(_t 'Saved to overlay: %s' "$f")"
+  done
+}
+config_guard_before_update() {
+  # No baseline (server not started since the last build): changes cannot be
+  # told apart, so keep a copy of the whole config/ instead of losing edits.
+  if [[ ! -f $STATE/config-baseline.sha256 && -d $SERVER_DIR/config ]]; then
+    local d; d="$BACKUP_DIR/config-changes-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$d" && cp -a "$SERVER_DIR/config" "$d/"
+    warn "$(_t 'No config baseline yet — copied the whole config/ as a precaution: %s' "$d")"
+    return 0
+  fi
+  local -a ch; mapfile -t ch < <(config_uncaptured)
+  (( ${#ch[@]} )) || return 0
+  warn "$(_t 'Changed configs that are not in overlay (the update will overwrite them):')"
+  printf '    %s\n' "${ch[@]}" >&2
+  # Unattended (-y, web panel): never turn mod-rewritten files into whole-file
+  # overrides silently — keep a copy instead and let the admin decide.
+  if [[ $ASSUME_YES != 1 ]] && confirm "$(_t 'Save them to overlay/config (applied on top of the new version)?')" y; then
+    config_capture_files "${ch[@]}"
+  else
+    local d; d="$BACKUP_DIR/config-changes-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$d"
+    ( cd "$SERVER_DIR" && cp -a --parents "${ch[@]}" "$d/" )
+    warn "$(_t 'Safety copy of the changes: %s' "$d")"
+  fi
+}
+
+# ------------------------------------------------------------------ backup ---
+backup_create() {
+  need_root
+  local tag=${1:-manual} ver ts f lvl=$BACKUP_ZSTD_LEVEL was=0
+  ver=$(state_get version || echo unknown); ts=$(date +%Y%m%d-%H%M%S)
+  mkdir -p "$BACKUP_DIR"
+  f="$BACKUP_DIR/gtnh-$ts-$ver-$tag.tar.zst"
+  local avail; avail=$(df -Pm "$BACKUP_DIR" | awk 'NR==2 {print $4}')
+  (( avail > 1024 )) || die "$(_t 'Not enough space in %s (%s MB).' "$BACKUP_DIR" "$avail")"
+
+  local -a ex=() e
+  if [[ -f $STATE/managed.list ]]; then
+    while IFS= read -r e; do [[ $e == config ]] || ex+=("--exclude=./$e"); done < "$STATE/managed.list"
+  fi
+  for e in $BACKUP_EXCLUDE; do ex+=("--exclude=./$e"); done
+  printf 'version=%s\ndate=%s\ntag=%s\ncli=%s\n' "$ver" "$(date -Is)" "$tag" "$GTNH_CLI_VERSION" > "$SERVER_DIR/.gtnh-backup"
+
+  if running; then
+    was=1
+    j_init
+    send_cmd "save-off"; send_cmd "save-all"
+    info "$(_t 'Saving the world (save-all)…')"
+    wait_log 'Saved the world' 300 || warn "$(_t 'World save not confirmed — continuing.')"
+    trap 'running && send_cmd "save-on" || true' EXIT
+  fi
+  info "$(_t 'Creating backup → %s' "$f")"
+  local -a pfx=(nice -n 10)
+  ionice -c3 true 2>/dev/null && pfx+=(ionice -c3)
+  local rc=0
+  "${pfx[@]}" tar -C "$SERVER_DIR" --warning=no-file-changed "${ex[@]}" \
+    --use-compress-program="zstd -T0 -$lvl -q" -cf "$f.part" . || rc=$?
+  if (( was )); then send_cmd "save-on"; trap - EXIT; fi
+  (( rc <= 1 )) || { rm -f "$f.part"; die "$(_t 'tar failed (%s).' "$rc")"; }
+  mv "$f.part" "$f"
+  ok "$(_t 'Backup ready: %s' "$(du -h --apparent-size "$f" | cut -f1)")"
+  if [[ -n $BACKUP_HOOK ]]; then
+    info "$(_t 'Backup hook: %s' "$BACKUP_HOOK")"
+    bash -c "$BACKUP_HOOK \"\$1\"" _ "$f" || warn "$(_t 'BACKUP_HOOK failed')"
+  fi
+}
+backup_prune() {
+  local tag keep
+  for tag in auto update; do
+    [[ $tag == auto ]] && keep=$BACKUP_KEEP || keep=$BACKUP_KEEP_UPDATE
+    find "$BACKUP_DIR" -maxdepth 1 -name "gtnh-*-$tag.tar.zst" -printf '%f\n' | sort -r \
+      | tail -n +$((keep + 1)) | while IFS= read -r b; do rm -f "$BACKUP_DIR/$b"; info "$(_t 'Removed old backup %s' "$b")"; done
+  done
+}
+backup_list() { find "$BACKUP_DIR" -maxdepth 1 -name 'gtnh-*.tar.zst' -printf '%f\n' 2>/dev/null | sort -r; }
+backup_restore() {
+  need_root
+  local f=$1 ver aside
+  [[ $f == latest ]] && f=$(backup_list | head -n1)
+  [[ -f $f ]] || f="$BACKUP_DIR/$f"
+  [[ -f $f ]] || die "$(_t 'Backup not found: %s' "$1")"
+  ver=$(tar --use-compress-program=zstd -xOf "$f" ./.gtnh-backup 2>/dev/null | sed -n 's/^version=//p')
+  [[ -n $ver ]] || die "$(_t 'The backup has no version metadata.')"
+  confirm "$(_t 'Restore %s (GTNH %s)? The current state will be moved aside.' "${f##*/}" "$ver")" n || return 1
+  if [[ ! -d $REL_DIR/$ver ]]; then resolve_target "$ver"; fetch_release; fi
+  ensure_java "$ver"
+  local was=0; running && was=1
+  server_stop warn
+  aside="$GTNH_HOME/server.pre-restore-$(date +%Y%m%d-%H%M%S)"
+  mv "$SERVER_DIR" "$aside"; mkdir -p "$SERVER_DIR"
+  rm -f "$STATE/managed.list"
+  build_instance "$ver"
+  info "$(_t 'Extracting the backup…')"
+  tar --use-compress-program=zstd -C "$SERVER_DIR" -xf "$f"
+  fix_perms
+  # mod set may differ from what the world last saw → auto-confirm block ID changes once
+  : > "$STATE/confirm-once"; chown "$GTNH_USER:" "$STATE/confirm-once"
+  ok "$(_t 'Restored. Previous state: %s (remove: gtnh cleanup)' "$aside")"
+  (( was )) && server_start
+  return 0
+}
+
+# ---------------------------------------------------------------- commands ---
+cmd_status() {
+  local st ver pid heap gc
+  st=$(svc_state); ver=$(state_get version || echo "—"); pid=$(main_pid)
+  heap=$(heap_mb); gc=$(effective_gc "$heap")
+  echo "${C_BOLD}GT New Horizons${C_0}  ${ver}   (gtnh $GTNH_CLI_VERSION)"
+  # Labels are padded to one column; every label (EN and PL) is ASCII and ≤ 10 chars.
+  case $st in
+    active) printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s● running%s since %s' "$C_G" "$C_0" "$(systemctl show -p ActiveEnterTimestamp --value "$UNIT")")" ;;
+    activating)
+      if [[ $(systemctl show -p SubState --value "$UNIT" 2>/dev/null) == auto-restart ]]; then
+        printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s● crashed, restarting%s (restarts so far: %s; gtnh logs)' "$C_R" "$C_0" "$(systemctl show -p NRestarts --value "$UNIT" 2>/dev/null)")"
+      else printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s● starting%s' "$C_Y" "$C_0")"; fi ;;
+    failed) printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s● failed%s (gtnh logs)' "$C_R" "$C_0")" ;;
+    *) printf '  %-11s%s\n' "$(_t 'State:')" "$(_t '%s○ stopped%s' "$C_D" "$C_0")" ;;
+  esac
+  if [[ $pid != 0 ]]; then
+    printf '  %-11s%s\n' "$(_t 'Process:')" "$(printf 'PID %s, RAM %s, CPU %s%%' "$pid" \
+      "$(ps -o rss= -p "$pid" | awk '{printf "%.1f GB", $1/1048576}')" "$(ps -o %cpu= -p "$pid" | tr -d ' ')")"
+    [[ $st == active && ${1:-} != --brief ]] && printf '  %-11s%s\n' "$(_t 'Players:')" "$(players_online)"
+  fi
+  [[ ${1:-} == --brief ]] && return 0
+  printf '  %-11s%s\n' "Java:" "$(java_for_version) ($(cat "$(java_home)/.release_name" 2>/dev/null || _t 'not installed'))"
+  printf '  %-11s%s\n' "JVM:" "heap $heap MB, GC $gc"
+  printf '  %-11s%s\n' "$(_t 'CT RAM:')" "$(mem_total_mb) MB"
+  printf '  %-11s%s\n' "$(_t 'Disk:')" "$(_t '%s free' "$(df -Ph "$GTNH_HOME" | awk 'NR==2 {print $4}')")"
+  printf '  %-11s%s\n' "Backup:" "$(backup_list | head -n1 || true)"
+  local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  printf '  %-11s%s\n' "$(_t 'Address:')" "${ip:-?}:$(sed -n 's/^server-port=//p' "$SERVER_DIR/server.properties" 2>/dev/null || echo 25565)"
+  local nmods; nmods=$(find "$OVERLAY/mods" -name '*.jar' 2>/dev/null | wc -l)
+  local ndis; ndis=$(grep -cvE '^[[:space:]]*(#|$)' "$OVERLAY/mods-disabled.txt" 2>/dev/null || true)
+  printf '  %-11s%s\n' "Overlay:" "$(_t '+%s mods, −%s patterns, %s config overrides' "$nmods" "${ndis:-0}" \
+    "$(find "$OVERLAY/config" -type f 2>/dev/null | wc -l)")"
+}
+
+cmd_check() {
+  local cur; cur=$(state_get version || _t 'none')
+  resolve_target latest
+  if [[ $T_VER == "$cur" ]]; then ok "$(_t 'GTNH: %s — up to date.' "$cur")"; else warn "$(_t 'GTNH: %s → %s available (gtnh update)' "$cur" "$T_VER")"; fi
+  local j arch json rel cur_rel
+  j=$(java_for_version "$T_VER"); arch=$(java_arch)
+  json=$(curl -fsSL "https://api.adoptium.net/v3/assets/latest/$j/hotspot?architecture=$arch&image_type=jre&os=linux&vendor=eclipse" 2>/dev/null || echo '[]')
+  rel=$(jq -r '.[0].release_name // empty' <<<"$json" 2>/dev/null || true)
+  cur_rel=$(cat "$JAVA_DIR/$j/.release_name" 2>/dev/null || _t 'none')
+  if [[ -z $rel || $rel == "$cur_rel" ]]; then ok "$(_t 'Java %s: %s — up to date.' "$j" "$cur_rel")"; else warn "Java $j: $cur_rel → $rel (gtnh java update)"; fi
+  local remote=""
+  if [[ $UPDATE_CHANNEL == stable ]]; then remote=$(latest_release_version || true)
+  elif [[ $REPO_RAW != *CHANGE_ME* ]]; then
+    remote=$(curl -fsSL "$REPO_RAW/src/gtnh" 2>/dev/null | sed -n 's/^GTNH_CLI_VERSION="\(.*\)"/\1/p' | head -n1 || true)
+  fi
+  if [[ -n $remote ]] && ver_lt "$GTNH_CLI_VERSION" "$remote"; then warn "gtnh: $GTNH_CLI_VERSION → $remote (gtnh self-update)"; else ok "gtnh: $GTNH_CLI_VERSION"; fi
+}
+
+# ------------------------------------------------------- update preflight ---
+# Mod identity from a jar path: file name without version, lowercased.
+# "mods/GT5-Unofficial-5.09.51.400.jar" → "gt5-unofficial"
+mod_keys() {  # stdin: relative jar paths → "key<TAB>path"
+  awk '{ n = $0; sub(/.*\//, "", n); sub(/\.jar$/, "", n); sub(/[-_+ ]v?[0-9].*$/, "", n); print tolower(n) "\t" $0 }'
+}
+pack_mod_list() {  # <dir with mods/> → "key<TAB>path", sorted
+  [[ -d $1/mods ]] || return 0
+  find "$1/mods" -maxdepth 2 -type f -name '*.jar' -printf '%P\n' | mod_keys | sort
+}
+world_dir() {
+  local lvl; lvl=$(sed -n 's/^level-name=//p' "$SERVER_DIR/server.properties" 2>/dev/null | tail -n1)
+  echo "$SERVER_DIR/${lvl:-World}"
+}
+
+# Prints what an update from <from> to <to> changes and what needs attention.
+# Both packs must be in $REL_DIR (<from> may be missing). Sets UPD_WARN.
+update_report() {
+  local from=$1 to=$2 new="$REL_DIR/$2" old="$REL_DIR/$1" t full
+  t=$(mktemp -d); UPD_WARN=0
+  full="$STATE/update-plan-${from:-none}-to-$to.txt"
+  printf '\n%s%s%s\n' "$C_BOLD" "$(_t 'Update plan: GTNH %s → %s' "${from:-$(_t 'none')}" "$to")" "$C_0"
+
+  # Java
+  local jn jo=""; jn=$(java_for_version "$to"); [[ -n $from ]] && jo=$(java_for_version "$from")
+  if [[ -n $jo && $jn != "$jo" ]]; then info "$(_t 'Java: %s → %s (will be installed automatically)' "$jo" "$jn")"
+  else info "Java: $jn"; fi
+
+  # Pack mods: added / removed / updated
+  pack_mod_list "$new" > "$t/new"
+  if [[ -n $from && -d $old ]]; then
+    pack_mod_list "$old" > "$t/old"
+    awk -F'\t' 'NR == FNR { o[$1] = $2; next } { n[$1] = $2 }
+      END { for (k in n) if (!(k in o)) print "+ " n[k]; else if (o[k] != n[k]) print "~ " o[k] "  →  " n[k]
+            for (k in o) if (!(k in n)) print "- " o[k] }' "$t/old" "$t/new" | sort -k2 > "$t/diff"
+    local na nr nu; na=$(grep -c '^+' "$t/diff" || true); nr=$(grep -c '^-' "$t/diff" || true); nu=$(grep -c '^~' "$t/diff" || true)
+    info "$(_t 'Pack mods: %s new, %s removed, %s updated' "$na" "$nr" "$nu")"
+    grep -E '^[+-]' "$t/diff" | head -n 25 | sed 's/^/    /' || true
+    (( na + nr > 25 )) && info "    $(_t '… and %s more (full list below)' "$(( na + nr - 25 ))")"
+  else
+    info "$(_t 'Pack mods: %s (no pack %s to compare with)' "$(wc -l < "$t/new")" "$from")"
+    : > "$t/diff"
+  fi
+
+  # Your extra mods that the new pack now ships itself
+  local f k hit
+  if [[ -d $OVERLAY/mods ]]; then
+    while IFS=$'\t' read -r k f; do
+      hit=$(awk -F'\t' -v k="$k" '$1 == k { print $2; exit }' "$t/new")
+      [[ -n $hit ]] || continue
+      warn "$(_t "overlay/mods/%s: pack %s already ships %s. Two versions of a mod = crash. Remove yours: gtnh mods remove '%s'" "$f" "$to" "${hit##*/}" "$f")"
+      UPD_WARN=$((UPD_WARN + 1))
+    done < <(find "$OVERLAY/mods" -maxdepth 1 -type f -name '*.jar' -printf '%f\n' | mod_keys)
+  fi
+
+  # Disabled-mod patterns that no longer match anything
+  local pat
+  if [[ -f $OVERLAY/mods-disabled.txt ]]; then
+    while IFS= read -r pat || [[ -n $pat ]]; do
+      pat=$(trim "${pat%%#*}"); [[ -z $pat ]] && continue
+      [[ -n $(find "$new/mods" -maxdepth 2 -type f -iname "$pat" -print -quit) ]] && continue
+      warn "$(_t "mods-disabled.txt: '%s' matches no mod in %s (removed or renamed)" "$pat" "$to")"
+      UPD_WARN=$((UPD_WARN + 1))
+    done < "$OVERLAY/mods-disabled.txt"
+  fi
+
+  # Whole-file config overrides vs. what the pack changed
+  local rel
+  if [[ -d $OVERLAY/config ]]; then
+    while IFS= read -r rel; do
+      if [[ ! -e $new/config/$rel ]]; then
+        [[ -e $old/config/$rel ]] && { warn "$(_t 'overlay/config/%s: pack %s no longer has this file (mod removed?)' "$rel" "$to")"; UPD_WARN=$((UPD_WARN + 1)); }
+      elif [[ -e $old/config/$rel ]] && ! cmp -s "$old/config/$rel" "$new/config/$rel"; then
+        warn "$(_t 'overlay/config/%s: pack %s changes this file, and your copy will overwrite it entirely.' "$rel" "$to")"
+        printf '    %s\n' "$(_t 'check: diff %s %s' "$(printf '%q' "$old/config/$rel")" "$(printf '%q' "$new/config/$rel")")" >&2
+        printf '    %s\n' "$(_t 'better: single keys in overlay/config-set.txt')" >&2
+        UPD_WARN=$((UPD_WARN + 1))
+      fi
+    done < <(find "$OVERLAY/config" -type f -printf '%P\n' | sort)
+  fi
+
+  # Single-key config edits whose file or key disappeared
+  local line p v
+  if [[ -f $OVERLAY/config-set.txt ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do
+      line=$(trim "$line"); [[ -z $line || $line == \#* ]] && continue
+      IFS='|' read -r p k v <<<"$line"; p=$(trim "$p"); k=$(trim "$k")
+      [[ $p == config/* && -e $new/$p ]] || continue
+      grep -qF -- "$k=" "$new/$p" && continue
+      warn "$(_t "config-set.txt: key '%s' no longer exists in %s (%s)" "$k" "$p" "$to")"
+      UPD_WARN=$((UPD_WARN + 1))
+    done < "$OVERLAY/config-set.txt"
+  fi
+
+  # Changelog shipped in the pack
+  local cl
+  cl=$(find "$new" -maxdepth 1 -type f -iname 'changelog*.md' | sort -V | tail -n1)
+  if [[ -n $cl ]]; then
+    info "$(_t 'Pack changelog: %s (%s mods updated)' "${cl##*/}" "$(grep -c '^# Updated - ' "$cl" || true)")"
+    # New/removed mods only; per-mod release notes stay in the file
+    awk '/^# / { sec = ($0 ~ /^# (New|Removed|Deleted)[A-Za-z ]*Mods?:/); if (sec) print "    " $0; next }
+         sec && /^> *\*/ { sub(/^> */, ""); print "      " $0 }' "$cl" | head -n 30 || true
+  fi
+
+  # Disk space: pack download + extraction + pre-update backup
+  local need avail wsz=0
+  [[ -d $(world_dir) ]] && wsz=$(du -sm "$(world_dir)" 2>/dev/null | cut -f1)
+  need=$(( 1024 + wsz )); [[ -d $new ]] || need=$(( need + 2048 ))
+  avail=$(df -Pm "$GTNH_HOME" | awk 'NR == 2 { print $4 }')
+  if (( avail < need )); then warn "$(_t 'Low disk space: %s MB free, ~%s MB needed (backup + pack).' "$avail" "$need")"; UPD_WARN=$((UPD_WARN + 1))
+  else info "$(_t 'Disk space: %s MB free, ~%s MB needed' "$avail" "$need")"; fi
+
+  { echo "GTNH ${from:-none} → $to  ($(date -Is))"; echo; cat "$t/diff"; } > "$full" 2>/dev/null && info "$(_t 'Full list of mod changes: %s' "$full")"
+  rm -rf "$t"
+  if (( UPD_WARN )); then warn "$(_t 'To review: %s (above).' "$UPD_WARN")"; else ok "$(_t 'No conflicts with your modifications.')"; fi
+  echo
+}
+
+# --------------------------------------------------------- stepwise update ---
+pack_available() { ( resolve_target "$1" ) >/dev/null 2>&1; }
+minor_of() { local m; m=$(cut -d. -f2 <<<"$1"); m=${m%%-*}; [[ $m =~ ^[0-9]+$ ]] && echo "$m"; }
+# Latest stable release of every major version skipped between <from> and <to>
+# (GTNH: "don't skip major versions" — each one migrates the world).
+update_steps() {
+  local from=$1 to=$2 maj cm tm m p last
+  maj=${from%%.*}; [[ ${to%%.*} == "$maj" ]] || return 0
+  cm=$(minor_of "$from") && tm=$(minor_of "$to") || return 0
+  for (( m = cm + 1; m < tm; m++ )); do
+    last=""
+    for (( p = 0; p < 20; p++ )); do
+      if pack_available "$maj.$m.$p"; then last=$p; elif [[ -n $last ]]; then break; fi
+      (( p >= 3 )) && [[ -z $last ]] && break
+    done
+    [[ -n $last ]] || die "$(_t 'No GTNH %s.x pack found — specify the intermediate versions manually (gtnh update %s.N).' "$maj.$m" "$maj.$m")"
+    echo "$maj.$m.$last"
+  done
+}
+
+# Starts the server once on the freshly built version so mods migrate the
+# world, then stops it again. Used for the intermediate steps.
+migrate_world_once() {
+  local ver=$1
+  info "$(_t 'Migrating the world in %s: starting the server, waiting until ready…' "$ver")"
+  server_start wait
+  sleep 20   # let mods finish post-load world conversion
+  server_stop now
+  ok "$(_t 'World migrated by %s.' "$ver")"
+}
+
+cmd_update() {
+  need_root
+  local target="" force=0 nostart=0 dry=0 stepwise=auto
+  while (( $# )); do
+    case $1 in
+      -y|--yes) ASSUME_YES=1 ;;
+      --force) force=1 ;;
+      --no-start) nostart=1 ;;
+      --dry-run|-n) dry=1 ;;
+      --no-steps) stepwise=no ;;
+      -*) die "$(_t 'Unknown option: %s' "$1")" ;;
+      *) target=$1 ;;
+    esac; shift
+  done
+  local cur; cur=$(state_get version || true)
+  resolve_target "$target"
+  local final=$T_VER
+  if [[ $final == "$cur" && $force == 0 ]]; then ok "$(_t 'GTNH %s is already installed.' "$cur")"; return 0; fi
+
+  local -a steps=()
+  if [[ -n $cur ]]; then
+    if [[ $(printf '%s\n%s\n' "$cur" "$final" | sort -V | head -n1) == "$final" ]]; then
+      # A world saved by a newer pack generally cannot be loaded by an older one
+      # (block/item ID maps) — only allow it on explicit request, never via -y.
+      (( force )) || [[ ! -d $(world_dir) ]] || die "$(_t 'Downgrading %s → %s would corrupt the world (ID maps). Use: gtnh rollback  (or --force if you know what you are doing).' "$cur" "$final")"
+      warn "DOWNGRADE ($cur → $final)."
+    fi
+    local cm tm; cm=$(minor_of "$cur" || true); tm=$(minor_of "$final" || true)
+    if [[ -n $cm && -n $tm ]] && (( tm - cm > 1 )); then
+      if [[ $stepwise == no ]]; then
+        warn "$(_t 'Skipping major versions (%s → %s) — GTNH does not support this (--no-steps).' "$cur" "$final")"
+      elif [[ ! -d $(world_dir) ]]; then
+        info "$(_t 'Major version jump, but there is no world yet — one step is enough.')"
+      else
+        info "$(_t 'Major version jump (%s → %s): looking for intermediate versions…' "$cur" "$final")"
+        local plan; plan=$(update_steps "$cur" "$final") || exit 1   # die inside must abort
+        [[ -n $plan ]] && mapfile -t steps <<<"$plan"
+        if (( ${#steps[@]} )); then
+          warn "$(_t 'GTNH must be updated one major version at a time. Plan: %s' "$cur → $(printf '%s → ' "${steps[@]}")$final")"
+          info "$(_t 'Each intermediate step starts the server once (world migration) and stops it.')"
+          grep -qs '^eula=true' "$SERVER_DIR/eula.txt" || die "$(_t 'Intermediate steps need to start the server — first run: gtnh eula accept')"
+        fi
+      fi
+    fi
+    resolve_target "$final"
+  fi
+
+  # Fetch first so the report can compare the packs (the server is untouched).
+  fetch_release
+  update_report "$cur" "$final"
+  if (( dry )); then
+    (( ${#steps[@]} )) && info "$(_t 'Intermediate steps (%s) are downloaded only during the real update.' "${steps[*]}")"
+    ok "$(_t 'Dry run (--dry-run): nothing changed. The downloaded pack %s stays in %s.' "$final" "$REL_DIR")"
+    return 0
+  fi
+  if [[ -n $cur ]]; then
+    confirm "$(_t 'Update GTNH %s → %s?' "$cur" "$final")" y || return 1
+  fi
+  ensure_java "$final"
+
+  local was=0; running && was=1
+  [[ -n $cur ]] && config_guard_before_update
+  (( was )) && { countdown "$(_t 'Server update')"; server_stop now; }
+  if [[ -n $cur && -d $SERVER_DIR/config ]]; then backup_create update; backup_prune; fi
+
+  # Recorded before any step, so `gtnh rollback` works even if a step fails.
+  [[ -n $cur && $cur != "$final" ]] && state_set previous_version "$cur"
+  (( ${#steps[@]} )) && info "$(_t 'If a step fails: gtnh rollback restores %s together with the world.' "$cur")"
+  local s
+  for s in "${steps[@]}"; do
+    info "$(_t '── Intermediate step: GTNH %s ──' "$s")"
+    resolve_target "$s"; fetch_release; ensure_java "$s"
+    build_instance "$s"
+    : > "$STATE/confirm-once"; chown "$GTNH_USER:" "$STATE/confirm-once"
+    migrate_world_once "$s"
+  done
+  (( ${#steps[@]} )) && resolve_target "$final"
+
+  build_instance "$final"
+  if [[ -n $cur && $cur != "$final" ]]; then
+    : > "$STATE/confirm-once"; chown "$GTNH_USER:" "$STATE/confirm-once"
+    info "$(_t 'The first start after the update confirms block ID changes automatically (fml.queryResult=confirm).')"
+  fi
+  prune_releases
+  ok "$(_t 'GTNH %s installed.' "${cur:+$cur → }$final")"
+  if (( ! nostart )) && { (( was )) || [[ -z $cur ]]; }; then server_start; fi
+  return 0
+}
+
+cmd_rollback() {
+  need_root
+  local prev f
+  prev=$(state_get previous_version || true)
+  [[ -n $prev ]] || die "$(_t 'No previous version to restore.')"
+  f=$(find "$BACKUP_DIR" -maxdepth 1 -name "gtnh-*-$prev-update.tar.zst" -printf '%f\n' | sort -r | head -n1)
+  [[ -n $f ]] || die "$(_t 'No pre-update backup for version %s — rollback undoes only the latest update (gtnh backup list).' "$prev")"
+  warn "$(_t 'Rolling back to %s restores the world from backup %s — progress since the update will be lost.' "$prev" "$f")"
+  local cur; cur=$(state_get version || true)
+  backup_restore "$f" && state_set previous_version "$cur"
+}
+
+cmd_rebuild() {
+  need_root
+  local ver was=0; ver=$(state_get version || true)
+  [[ -n $ver ]] || die "$(_t 'No version installed.')"
+  running && was=1
+  (( was )) && { confirm "$(_t 'Rebuilding requires a server restart. Continue?')" y || return 1; }
+  # rebuild recreates config/ from the pack + overlay: keep manual edits first
+  config_guard_before_update
+  (( was )) && { countdown "$(_t 'Server restart')"; server_stop now; }
+  build_instance "$ver"
+  (( was )) && server_start
+  return 0
+}
+
+cmd_console() {
+  running || die "$(_t 'Server is not running.')"
+  echo "${C_D}$(_t "Server console — type a command (without /). 'exit' or Ctrl-D quits. 'stop' stops the server.")${C_0}"
+  journalctl -u "$UNIT" -f -n 40 -o cat & local jp=$!
+  trap 'kill $jp 2>/dev/null || true' EXIT INT
+  local line
+  while IFS= read -r -e line; do
+    [[ $line == exit || $line == quit ]] && break
+    [[ -z $line ]] && continue
+    history -s "$line"
+    printf '%s\n' "${line#/}" > "$FIFO"
+  done
+  kill $jp 2>/dev/null || true
+}
+
+cmd_cmd() {
+  (( $# )) || die "$(_t 'Usage: gtnh cmd <server command>')"
+  j_init; send_cmd "${*#/}"; sleep "${GTNH_CMD_WAIT:-1.5}"; j_read
+  [[ -n $J_NEW ]] && printf '%s\n' "$J_NEW"
+  return 0
+}
+
+cmd_logs() {
+  local -a a=(-u "$UNIT" -o cat --no-pager)
+  case ${1:-} in
+    -f|--follow) exec journalctl "${a[@]}" -f -n 100 ;;
+    --file) exec less +G "$SERVER_DIR/logs/fml-server-latest.log" ;;
+    -n) [[ ${2:-200} =~ ^[0-9]{1,6}$ ]] || die "$(_t 'Usage: gtnh logs [-f | --file | -n LINES]')"; exec journalctl "${a[@]}" -n "${2:-200}" ;;
+    *) journalctl "${a[@]}" -n 200 ;;
+  esac
+}
+
+cmd_backup() {
+  local sub=${1:-create}; shift || true
+  case $sub in
+    create|now)
+      local tag=manual prune=0
+      while (( $# )); do case $1 in --tag) tag=${2:-}; shift ;; --prune) prune=1 ;; esac; shift || true; done
+      [[ $tag =~ ^[a-z][a-z0-9]{0,31}$ ]] || die "$(_t 'Invalid backup tag: %s (lowercase letters and digits, starting with a letter)' "$tag")"
+      backup_create "$tag"; (( prune )) && backup_prune; return 0 ;;
+    list) backup_list | while IFS= read -r b; do printf '%-60s %s\n' "$b" "$(du -h --apparent-size "$BACKUP_DIR/$b" | cut -f1)"; done ;;
+    restore) backup_restore "${1:-latest}" ;;
+    prune) backup_prune ;;
+    *) die "$(_t 'Usage: gtnh backup [create [--tag X] [--prune] | list | restore <file|latest> | prune]')" ;;
+  esac
+}
+
+cmd_mods() {
+  local sub=${1:-list}; shift || true
+  local dl="$OVERLAY/mods-disabled.txt"
+  mkdir -p "$OVERLAY/mods"; touch "$dl"
+  case $sub in
+    list)
+      case ${1:-} in
+        --extra) find "$OVERLAY/mods" -type f -name '*.jar' -printf '%P\n' | sort ;;
+        --disabled) grep -vE '^[[:space:]]*(#|$)' "$dl" || true ;;
+        *) find "$SERVER_DIR/mods" -type f -name '*.jar' -printf '%P\n' 2>/dev/null | sort ;;
+      esac ;;
+    search) (( $# )) || die "$(_t 'Usage: gtnh mods search <text>')"
+      find "$SERVER_DIR/mods" -type f -iname "*$1*" -printf '%P\n' | sort ;;
+    disable)
+      (( $# )) || die "$(_t "Usage: gtnh mods disable <pattern>   (e.g. 'journeymap*' or the exact jar name)")"
+      local pat=$1; [[ $pat != */* ]] || die "$(_t 'A pattern matches jar file names only, without a directory: %s' "$pat")"; [[ $pat == *[\*\?\[]* ]] || pat="$pat*"
+      grep -qxiF "$pat" "$dl" && { info "$(_t 'Already disabled: %s' "$pat")"; return 0; }
+      local m; m=$(find "$REL_DIR/$(state_get version)/mods" -type f -iname "$pat" -printf '  %P\n' 2>/dev/null || true)
+      [[ -n $m ]] || warn "$(_t 'The pattern matches no mod in the pack.')"
+      [[ -n $m ]] && { _t 'Will be disabled:'; echo; echo "$m"; }
+      append_line "$dl" "$pat"; ok "$(_t 'Added to mods-disabled.txt: %s' "$pat")"
+      apply_hint ;;
+    enable)
+      (( $# )) || die "$(_t 'Usage: gtnh mods enable <pattern>')"
+      local pat=$1; grep -qxF "$pat" "$dl" || pat="$pat*"
+      grep -qxF "$pat" "$dl" || die "$(_t 'No such pattern in mods-disabled.txt')"
+      grep -vxF "$pat" "$dl" > "$dl.tmp" || true; mv "$dl.tmp" "$dl"
+      ok "$(_t 'Enabled: %s' "$pat")"; apply_hint ;;
+    add)
+      (( $# )) || die "$(_t 'Usage: gtnh mods add <url|file.jar>')"
+      local src=$1 name
+      if [[ $src =~ ^https?:// ]]; then
+        name=${src##*/}; name=${name%%\?*}
+        [[ $name == *.jar ]] || die "$(_t 'The URL must point to a .jar file')"
+        curl -fL --retry 3 -o "$OVERLAY/mods/$name" "$src"
+      else
+        [[ -f $src ]] || die "$(_t 'File %s not found' "$src")"; name=${src##*/}; cp -a "$src" "$OVERLAY/mods/$name"
+      fi
+      unzip -tq "$OVERLAY/mods/$name" >/dev/null 2>&1 || { rm -f "$OVERLAY/mods/$name"; die "$(_t 'This is not a valid .jar file')"; }
+      local stem; stem=$(sed -E 's/[-_ ]?v?[0-9].*$//' <<<"$name")
+      if [[ -n $stem ]] && find "$SERVER_DIR/mods" -maxdepth 2 -type f -iname "$stem*" ! -name "$name" | grep -q .; then
+        warn "$(_t "The pack already has a similar mod (%s*). If yours is a newer version, disable the old one: gtnh mods disable '%s*'" "$stem" "$stem")"
+      fi
+      chown "$GTNH_USER:$GTNH_USER" "$OVERLAY/mods/$name"; chmod 0660 "$OVERLAY/mods/$name"
+      ok "$(_t 'Added: %s' "overlay/mods/$name")"; apply_hint ;;
+    remove)
+      (( $# )) || die "$(_t 'Usage: gtnh mods remove <file.jar>')"
+      [[ -f $OVERLAY/mods/$1 ]] || die "$(_t '%s not found' "overlay/mods/$1")"
+      rm -f "$OVERLAY/mods/$1"; ok "$(_t 'Removed %s' "overlay/mods/$1")"; apply_hint ;;
+    *) die "$(_t 'Usage: gtnh mods [list [--extra|--disabled] | search X | disable P | enable P | add URL|FILE | remove FILE]')" ;;
+  esac
+}
+apply_hint() { info "$(_t 'Apply the changes: %sgtnh rebuild%s (restarts the server if it is running).' "$C_BOLD" "$C_0")"; }
+
+# Config file argument → path relative to the server dir. Accepts the same forms
+# everywhere: GregTech/GregTech.cfg, config/GregTech/GregTech.cfg, server.properties.
+cfg_path() {
+  local p=${1#./}
+  if [[ $p == config/* || $p == server.properties ]]; then echo "$p"
+  elif [[ -f $SERVER_DIR/config/$p ]]; then echo "config/$p"
+  elif [[ -f $SERVER_DIR/$p ]]; then echo "$p"
+  else echo "config/$p"; fi
+}
+cmd_config() {
+  local sub=${1:-changes}; shift || true
+  local cs="$OVERLAY/config-set.txt"
+  case $sub in
+    changes|status)
+      [[ -f $STATE/config-baseline.sha256 ]] || { info "$(_t 'No baseline yet (it is taken after the first start of each version).')"; return 0; }
+      local -a ch; mapfile -t ch < <(config_changes)
+      (( ${#ch[@]} )) || { ok "$(_t 'No config changes since this version started.')"; return 0; }
+      _t 'Changed since the first start of version %s:' "$(state_get version)"; echo
+      local f; for f in "${ch[@]}"; do
+        if [[ -f $OVERLAY/${f% (nowy)} ]] && cmp -s "$OVERLAY/${f% (nowy)}" "$SERVER_DIR/${f% (nowy)}"; then
+          echo "  ${C_G}✔${C_0} $(_t '%s (in overlay)' "$f")"; else echo "  ${C_Y}•${C_0} $f"; fi
+      done
+      info "$(_t 'Keep them across updates: gtnh config capture [--all | file…]')" ;;
+    capture)
+      if [[ ${1:-} == --all || $# -eq 0 ]]; then
+        local -a ch; mapfile -t ch < <(config_uncaptured)
+        (( ${#ch[@]} )) || { ok "$(_t 'Nothing to save.')"; return 0; }
+        config_capture_files "${ch[@]}"
+      else config_capture_files "$@"; fi ;;
+    diff)
+      (( $# )) || die "$(_t 'Usage: gtnh config diff <file in config/>')"
+      local f; f=$(cfg_path "$1"); f=${f#config/}
+      [[ -f $SERVER_DIR/config/$f ]] || die "$(_t '%s not found' "config/$f")"
+      if [[ -f $REL_DIR/$(state_get version)/config/$f ]]; then
+        diff -u --color=auto "$REL_DIR/$(state_get version)/config/$f" "$SERVER_DIR/config/$f" || true
+      else info "$(_t '%s is not in the pack (created by a mod or by you).' "config/$f")"; fi ;;
+    edit)
+      (( $# )) || die "$(_t 'Usage: gtnh config edit <file in config/>')"
+      local f=${1#config/}
+      [[ -f $OVERLAY/config/$f ]] || { [[ -f $SERVER_DIR/config/$f ]] || die "$(_t '%s not found' "config/$f")"; mkdir -p "$(dirname "$OVERLAY/config/$f")"; cp -a "$SERVER_DIR/config/$f" "$OVERLAY/config/$f"; }
+      "${EDITOR:-nano}" "$OVERLAY/config/$f"
+      ok "$(_t 'Saved in %s' "overlay/config/$f")"; apply_hint ;;
+    set)
+      (( $# >= 3 )) || die "$(_t 'Usage: gtnh config set <file> <key> <value>   (file relative to the server directory, e.g. config/GregTech/GregTech.cfg)')"
+      local p k=${2#[A-Za-z]:} v=$3; p=$(cfg_path "$1")
+      [[ $k != *'|'* && $v != *'|'* ]] || die "$(_t "Key/value must not contain '|'")"
+      cfg_apply_one "$SERVER_DIR/$p" "$k" "$v" || die "$(_t 'Not set (check the key name: gtnh config get %s %s)' "$p" "$k")"
+      touch "$cs"
+      awk -F'|' -v p="$p" -v k="$k" '!(($1 == p) && ($2 == k))' "$cs" > "$cs.tmp"; mv "$cs.tmp" "$cs"
+      append_line "$cs" "$p|$k|$v"
+      chown "$GTNH_USER:" "$SERVER_DIR/$p" 2>/dev/null || true
+      ok "$(_t '%s: %s = %s (saved in overlay/config-set.txt)' "$p" "$k" "$v")"
+      if running; then info "$(_t 'Server restart required (gtnh restart).')"; fi ;;
+    get)
+      (( $# >= 1 )) || die "$(_t 'Usage: gtnh config get <file> [key]')"
+      local p k=${2:-}; k=${k#[A-Za-z]:}; p=$(cfg_path "$1"); [[ -f $SERVER_DIR/$p ]] || die "$(_t '%s not found' "$p")"
+      if (( $# >= 2 )); then grep -nE "^[[:space:]]*([A-Za-z]:)?\"?$k\"?[[:space:]]*=" "$SERVER_DIR/$p" || die "$(_t 'Key not found')"
+      else grep -nE '^[[:space:]]*[A-Za-z]:' "$SERVER_DIR/$p" | head -n 200; fi ;;
+    unset)
+      (( $# >= 2 )) || die "$(_t 'Usage: gtnh config unset <file> <key>')"
+      local p; p=$(cfg_path "$1")
+      awk -F'|' -v p="$p" -v k="${2#[A-Za-z]:}" '!(($1 == p) && ($2 == k))' "$cs" > "$cs.tmp"; mv "$cs.tmp" "$cs"
+      ok "$(_t 'Rule removed (the value returns to the default on the next gtnh rebuild).')" ;;
+    list) [[ -f $cs ]] && grep -vE '^[[:space:]]*(#|$)' "$cs" || true; find "$OVERLAY/config" -type f -printf 'config/%P\n' 2>/dev/null | sed "s|^|$(_t 'file:') |" ;;
+    *) die "$(_t 'Usage: gtnh config [changes | capture [--all|file…] | diff F | edit F | set F K V | get F [K] | unset F K | list]')" ;;
+  esac
+}
+
+cmd_prop() {
+  local f="$SERVER_DIR/server.properties"
+  case ${1:-list} in
+    list) cat "$f" ;;
+    get) (( $# >= 2 )) || die "$(_t 'Usage: gtnh prop [list | get K | set K V]')"
+      K=$2 awk 'index($0, ENVIRON["K"] "=") == 1 { print substr($0, length(ENVIRON["K"]) + 2) }' "$f" ;;
+    set) (( $# >= 3 )) || die "$(_t 'Usage: gtnh prop set <key> <value>')"
+      local k=$2 v=$3
+      [[ $k =~ ^[a-z][a-z0-9.-]{0,63}$ ]] || die "$(_t 'Invalid key: %s' "$k")"
+      [[ $v != *$'\n'* && $v != *$'\r'* ]] || die "$(_t 'Invalid value for %s: %s' "$k" "$v")"
+      case $k in
+        server-port|query.port|rcon.port)
+          [[ $v =~ ^[0-9]{1,5}$ ]] && (( v >= 1 && v <= 65535 )) || die "$(_t 'Invalid value for %s: %s (allowed: %s)' "$k" "$v" "1–65535")" ;;
+        max-players|view-distance|spawn-protection|max-build-height|op-permission-level|player-idle-timeout|max-tick-time|network-compression-threshold|difficulty|gamemode)
+          [[ $v =~ ^-?[0-9]{1,9}$ ]] || die "$(_t 'Invalid value for %s: %s (allowed: %s)' "$k" "$v" "$(_t 'a number')")" ;;
+        online-mode|white-list|pvp|allow-flight|allow-nether|enable-rcon|enable-query|enable-command-block|spawn-monsters|spawn-animals|spawn-npcs|generate-structures|hardcore|force-gamemode|snooper-enabled|announce-player-achievements)
+          in_list "$v" true false || die "$(_t 'Invalid value for %s: %s (allowed: %s)' "$k" "$v" "true | false")" ;;
+      esac
+      if K=$k awk 'index($0, ENVIRON["K"] "=") == 1 { f = 1 } END { exit !f }' "$f"; then
+        cfg_apply_one "$f" "$k" "$v" || die "$(_t 'Could not set %s.' "$k")"
+      else append_line "$f" "$k=$v"; fi
+      chown "$GTNH_USER:" "$f"; ok "$k=$3"; if running; then info "$(_t 'Restart required (gtnh restart).')"; fi ;;
+    *) die "$(_t 'Usage: gtnh prop [list | get K | set K V]')" ;;
+  esac
+}
+
+cmd_java() {
+  case ${1:-show} in
+    show|list)
+      _t 'Selected: %s (JAVA_VERSION=%s, the pack supports up to %s)' "$(java_for_version)" "$JAVA_VERSION" "$(release_java_max)"; echo
+      local d; for d in "$JAVA_DIR"/*/; do [[ -d $d ]] && printf '  %s  %s\n' "$(basename "$d")" "$(cat "$d/.release_name" 2>/dev/null)"; done ;;
+    update) java_install "$(java_for_version)" ;;
+    install) (( $# >= 2 )) || die "$(_t 'Usage: gtnh java install <17|21|25|…>')"
+      [[ $2 =~ ^[0-9]{1,2}$ ]] || die "$(_t 'Usage: gtnh java install <17|21|25|…>')"; java_install "$2" ;;
+    use)
+      (( $# >= 2 )) || die "$(_t 'Usage: gtnh java use <version|auto>')"
+      local v=$2; conf_validate JAVA_VERSION "$v"
+      if [[ $v != auto ]] && (( v > $(release_java_max) )); then warn "$(_t 'The pack officially supports Java up to %s.' "$(release_java_max)")"; fi
+      conf_set JAVA_VERSION "$v"; JAVA_VERSION=$v; ensure_java
+      ok "$(_t 'Using Java %s.' "$(java_for_version)")"; if running; then info "$(_t 'Takes effect after a restart (gtnh restart).')"; fi ;;
+    *) die "$(_t 'Usage: gtnh java [show | update | install N | use N|auto]')" ;;
+  esac
+}
+
+cmd_jvm() {
+  jvm_build_args
+  echo "$(java_home)/bin/java"; printf '  %s\n' "${JVM_ARGS[@]}"; echo "  -jar $LAUNCH_JAR $SERVER_ARGS"
+  [[ -f $STATE/pack-jvm.args ]] && echo "${C_D}$(_t '(@pack-jvm.args = the filtered java9args.txt from the pack)')${C_0}"
+}
+
+conf_set() {
+  need_root
+  local k=$1 v=$2 line
+  [[ $k =~ ^[A-Z][A-Z0-9_]*$ ]] || die "$(_t 'Invalid key: %s' "$k")"
+  line="$k=$(printf '%q' "$v")"
+  mkdir -p "$(dirname "$CONF_FILE")"; touch "$CONF_FILE"
+  if grep -qE "^$k=" "$CONF_FILE"; then
+    L=$line K=$k awk '{ if (index($0, ENVIRON["K"] "=") == 1) print ENVIRON["L"]; else print }' "$CONF_FILE" > "$CONF_FILE.tmp"
+    mv "$CONF_FILE.tmp" "$CONF_FILE"
+  else
+    append_line "$CONF_FILE" "$line"
+  fi
+}
+cmd_set() {
+  (( $# >= 2 )) || die "$(_t 'Usage: gtnh set <KEY> <value>   (e.g. gtnh set HEAP 10G)')"
+  local known="JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT START_TIMEOUT BACKUP_DIR BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE BACKUP_HOOK KEEP_RELEASES RESTART_WARN PERSIST_CONFIG KEEP_ENTRIES REPO_RAW WEB_PORT WEB_BIND WEB_TRUST_PROXY WEB_PROXY_FROM GTNH_LANG JVM_MODE"
+  # shellcheck disable=SC2086
+  in_list "$1" $known || die "$(_t 'Unknown key. Available: %s' "$known")"
+  conf_validate "$1" "$2"
+  conf_set "$1" "$2"; ok "$1=$2"
+  if [[ $1 == GC && $2 != pack && $2 != auto && ${JVM_MODE:-pack} == pack ]]; then
+    warn "$(_t 'GC is used only with JVM_MODE=tuned (now: %s). Enable it: gtnh set JVM_MODE tuned' "$JVM_MODE")"
+  fi
+  if running && in_list "$1" JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS JVM_MODE FML_AUTO_CONFIRM; then
+    info "$(_t 'JVM changes take effect after a restart (gtnh restart).')"
+  fi
+  return 0
+}
+
+# Rejects values that would break start, status or the panel. die → rc 1.
+conf_validate() {
+  local k=$1 v=$2 bad=""
+  [[ $v != *$'\n'* && $v != *$'\r'* ]] || die "$(_t 'Invalid value for %s: %s' "$k" "$v")"
+  case $k in
+    JAVA_VERSION) [[ $v == auto || ( $v =~ ^[0-9]{1,2}$ && $v -ge 17 ) ]] || bad=$(_t 'auto or a Java version (17 or newer)') ;;
+    HEAP)
+      if [[ $v == auto ]]; then :
+      elif [[ $v =~ ^([0-9]{1,7})([gGmM])$ ]]; then
+        local mb=${BASH_REMATCH[1]} t
+        [[ ${BASH_REMATCH[2]} == [gG] ]] && mb=$(( mb * 1024 ))
+        (( mb >= 1024 )) || bad=$(_t 'at least 1G')
+        t=$(mem_total_mb 2>/dev/null || echo 0)
+        if [[ -z $bad ]] && (( t > 0 && mb > t - 1024 )); then
+          die "$(_t 'HEAP %s is more than this machine can give (RAM %s MB, leave at least 1 GB for the system).' "$v" "$t")"
+        fi
+      else bad=$(_t 'auto or a size such as 10G or 10240M'); fi ;;
+    GC) in_list "$v" auto g1 zgc shenandoah pack || bad="auto | g1 | zgc | shenandoah | pack" ;;
+    COMPACT_HEADERS|HUGEPAGES) in_list "$v" auto yes no || bad="auto | yes | no" ;;
+    FML_AUTO_CONFIRM|WEB_TRUST_PROXY) in_list "$v" yes no || bad="yes | no" ;;
+    JVM_MODE) in_list "$v" pack tuned custom || bad="pack | tuned | custom" ;;
+    GTNH_LANG) in_list "$v" auto en pl || bad="auto | en | pl" ;;
+    STOP_TIMEOUT|START_TIMEOUT) [[ $v =~ ^[0-9]{1,5}$ ]] && (( v >= 10 )) || bad=$(_t 'seconds, 10 or more') ;;
+    BACKUP_KEEP|BACKUP_KEEP_UPDATE) [[ $v =~ ^[0-9]{1,4}$ ]] || bad=$(_t 'a number, 0 or more') ;;
+    KEEP_RELEASES) [[ $v =~ ^[0-9]{1,3}$ ]] && (( v >= 1 )) || bad=$(_t 'a number, 1 or more') ;;
+    BACKUP_ZSTD_LEVEL) [[ $v =~ ^[0-9]{1,2}$ ]] && (( v >= 1 && v <= 19 )) || bad="1–19" ;;
+    WEB_PORT) [[ $v =~ ^[0-9]{1,5}$ ]] && (( v >= 1 && v <= 65535 )) || bad="1–65535" ;;
+    RESTART_WARN) [[ $v =~ ^[0-9]+( [0-9]+)*$ ]] || bad=$(_t 'seconds separated by spaces, e.g. "300 60 10"') ;;
+    BACKUP_DIR) [[ -z $v || $v == /* ]] || bad=$(_t 'an absolute path or empty') ;;
+  esac
+  [[ -z $bad ]] || die "$(_t 'Invalid value for %s: %s (allowed: %s)' "$k" "$v" "$bad")"
+}
+
+cmd_schedule() {
+  need_root
+  local what=${1:-show} spec=${2:-}
+  case $what in
+    show)
+      systemctl list-timers 'gtnh-*' --all --no-pager ;;
+    backup|restart)
+      [[ -n $spec ]] || die "$(_t "Usage: gtnh schedule %s <OnCalendar|off>   (e.g. '*-*-* 04:30' or 'daily')" "$what")"
+      if [[ $spec == off ]]; then
+        systemctl disable --now "gtnh-$what.timer"; ok "$(_t 'Schedule %s disabled.' "$what")"; return 0
+      fi
+      systemd-analyze calendar "$spec" >/dev/null 2>&1 || die "$(_t 'Invalid OnCalendar format: %s' "$spec")"
+      mkdir -p "/etc/systemd/system/gtnh-$what.timer.d"
+      printf '[Timer]\nOnCalendar=\nOnCalendar=%s\n' "$spec" > "/etc/systemd/system/gtnh-$what.timer.d/schedule.conf"
+      systemctl daemon-reload; systemctl enable --now "gtnh-$what.timer"
+      ok "$(_t 'Schedule %s: %s (next: %s)' "$what" "$spec" "$(systemctl show -p NextElapseUSecRealtime --value "gtnh-$what.timer")")" ;;
+    *) die "$(_t 'Usage: gtnh schedule [show | backup <spec|off> | restart <spec|off>]')" ;;
+  esac
+}
+
+web_url() { echo "http://$(hostname -I 2>/dev/null | awk '{print $1}'):$WEB_PORT/"; }
+web_py() { GTNH_CONF="$CONF_FILE" GTNH_WEB_USERS="$WEB_USERS" GTNH_WEB_PASSWD="$WEB_PASSWD" python3 "$GTNH_HOME/bin/gtnh-web" --user "$@"; }
+cmd_web() {
+  local sub=${1:-show}; shift || true
+  case $sub in
+    show|status)
+      local st n; st=$(systemctl is-active gtnh-web.service 2>/dev/null || true)
+      if [[ $st == active ]]; then printf '%-12s%s\n' "$(_t 'Web panel:')" "$(_t '%s● running%s  %s' "$C_G" "$C_0" "$(web_url)")"
+      else printf '%-12s%s\n' "$(_t 'Web panel:')" "$(_t '%s○ disabled%s  (gtnh web enable)' "$C_D" "$C_0")"; fi
+      n=$(web_py count 2>/dev/null || echo 0)
+      printf '%-12s%s\n' "$(_t 'Accounts:')" "$n  (gtnh web users)"
+      [[ -r /root/gtnh-web.creds ]] && { _t 'Initial login credentials: %s' /root/gtnh-web.creds; echo; } ;;
+    enable)
+      need_root
+      [[ -x $GTNH_HOME/bin/gtnh-web ]] || die "$(_t '%s is missing (gtnh self-update).' "$GTNH_HOME/bin/gtnh-web")"
+      [[ -s $GTNH_HOME/bin/gtnh-web.html ]] || die "$(_t '%s is missing (gtnh self-update).' "$GTNH_HOME/bin/gtnh-web.html")"
+      command -v python3 >/dev/null || { info "$(_t 'Installing %s…' python3)"; apt-get install -y -qq python3 >/dev/null; }
+      [[ -f /etc/systemd/system/gtnh-web.service ]] || write_units
+      mkdir -p "$(dirname "$WEB_USERS")"; chmod 700 "$(dirname "$WEB_USERS")"
+      id gtnh-web &>/dev/null && chown gtnh-web:"$GTNH_USER" "$(dirname "$WEB_USERS")"
+      [[ -e $WEB_USERS ]] || { web_py init && info "$(_t 'Login and password: %s' /root/gtnh-web.creds)"; }
+      systemctl enable --now gtnh-web.service >/dev/null 2>&1
+      ok "$(_t 'Web panel: %s' "$(web_url)")" ;;
+    disable)
+      need_root; systemctl disable --now gtnh-web.service >/dev/null 2>&1 || true; ok "$(_t 'Web panel disabled.')" ;;
+    users)
+      need_root; web_py list ;;
+    user)
+      need_root
+      local op=${1:-}; shift || true
+      case $op in
+        add|passwd|role|disable|enable|del) web_py "$op" "$@" ;;
+        list|"") web_py list ;;
+        *) die "$(_t 'Usage: gtnh web user add LOGIN [--role viewer|operator|admin] [--password-stdin] | passwd LOGIN [--password-stdin] | role LOGIN ROLE | disable|enable|del LOGIN')" ;;
+      esac ;;
+    password)  # zgodność wstecz: nowe hasło konta admin
+      need_root; web_py passwd "${1:-admin}" ;;
+    *) die "$(_t 'Usage: gtnh web [show | enable | disable | users | user add|passwd|role|disable|enable|del …]')" ;;
+  esac
+}
+
+cmd_eula() {
+  case ${1:-show} in
+    accept) mkdir -p "$SERVER_DIR"; printf '# https://aka.ms/MinecraftEULA\neula=true\n' > "$SERVER_DIR/eula.txt"
+            chown "$GTNH_USER:" "$SERVER_DIR/eula.txt" 2>/dev/null || true; ok "$(_t 'EULA accepted.')" ;;
+    *) cat "$SERVER_DIR/eula.txt" 2>/dev/null || { _t 'no eula.txt'; echo; } ;;
+  esac
+}
+
+cmd_doctor() {
+  local t heap; t=$(mem_total_mb); heap=$(heap_mb)
+  _t 'Diagnostics:'; echo
+  [[ -x $(java_home)/bin/java ]] && ok "Java $(java_for_version): $(cat "$(java_home)/.release_name" 2>/dev/null)" || warn "$(_t 'Java is missing (gtnh java update)')"
+  (( heap + 1536 <= t )) && ok "$(_t 'Memory: heap %s MB / CT %s MB' "$heap" "$t")" || warn "$(_t 'Heap %s MB leaves too little RAM for the system (CT: %s MB). Add RAM to the container or lower HEAP.' "$heap" "$t")"
+  (( heap >= 6144 )) || warn "$(_t 'GTNH recommends at least 6 GB of heap (you have %s MB).' "$heap")"
+  local cpus; cpus=$(nproc); (( cpus >= 4 )) && ok "$(_t 'CPU: %s cores' "$cpus")" || warn "$(_t 'CPU: %s cores — ≥4 recommended (GC + world threads).' "$cpus")"
+  local thp; thp=$(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo "?")
+  [[ $thp == *"[never]"* ]] && warn "$(_t 'THP disabled on the host (%s)' "$thp")" || ok "THP: $thp"
+  local free; free=$(df -Pm "$GTNH_HOME" | awk 'NR==2 {print $4}')
+  (( free > 10240 )) && ok "$(_t 'Free space: %s MB' "$free")" || warn "$(_t 'Low disk space: %s MB' "$free")"
+  local sw; sw=$(awk '/^SwapTotal/ {t=$2} /^SwapFree/ {f=$2} END {print int((t-f)/1024)}' /proc/meminfo)
+  (( sw < 256 )) && ok "$(_t 'Swap used: %s MB' "$sw")" || warn "$(_t 'Swap used: %s MB — the server may stutter.' "$sw")"
+  grep -qs '^eula=true' "$SERVER_DIR/eula.txt" && ok "$(_t 'EULA accepted')" || warn "$(_t 'EULA not accepted (gtnh eula accept)')"
+  systemctl is-enabled --quiet gtnh.service && ok "$(_t 'Autostart enabled')" || warn "$(_t 'Autostart disabled (systemctl enable gtnh)')"
+  local su="$SERVER_DIR/serverutilities/serverutilities.cfg" su_on=0 gt_on=0
+  grep -qsiE 'enable_backups?[^=]*=[[:space:]]*true' "$su" && su_on=1
+  systemctl is-enabled --quiet gtnh-backup.timer && gt_on=1
+  if (( gt_on )); then ok "$(_t 'gtnh backups (full, with configs) enabled')"
+  elif (( su_on )); then ok "$(_t 'World backups: ServerUtilities (full gtnh backups: gtnh schedule backup daily)')"
+  else warn "$(_t 'No automatic backups (gtnh schedule backup daily)')"; fi
+  return 0
+}
+
+cmd_cleanup() {
+  need_root
+  local d
+  for d in "$GTNH_HOME"/server.pre-restore-*; do
+    [[ -d $d ]] || continue
+    # the only copy of a replaced world: never delete it without an explicit yes
+    if confirm "$(_t 'Remove %s (%s)?' "$d" "$(du -sh "$d" | cut -f1)")" n; then rm -rf "$d"
+    else info "$(_t 'Kept %s (remove it with: gtnh -y cleanup)' "$d")"; fi
+  done
+  prune_releases
+  rm -rf "$DL_DIR"/*.part "$JAVA_DIR"/.dl.* "$GTNH_HOME"/.persist.* 2>/dev/null || true
+  ok "$(_t 'Cleaned up.')"
+}
+
+# ----------------------------------------------------------- support bundle ---
+# Everything needed to diagnose a problem report, minus secrets. Never includes
+# the world, panel accounts or credential files.
+redact() {  # stdin → stdout; --anonymize also masks IPv4 addresses and UUIDs
+  local anon=${1:-}
+  sed -E \
+    -e 's/((pass(word)?|passwd|secret|token|api[_-]?key|rcon\.password|webhook)[A-Za-z_.-]*[[:space:]]*[=:][[:space:]]*).*/\1<redacted>/I' \
+    -e 's#(https?://)[^/@[:space:]]+:[^/@[:space:]]+@#\1<redacted>@#g' \
+    -e 's/^(BACKUP_HOOK=).*/\1<redacted>/' |
+  if [[ $anon == --anonymize ]]; then
+    sed -E -e 's/\b([0-9]{1,3}\.){3}[0-9]{1,3}\b/x.x.x.x/g' \
+           -e 's/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/<uuid>/g'
+  else cat; fi
+}
+cmd_support_bundle() {
+  need_root
+  local anon="" out d f
+  [[ ${1:-} == --anonymize ]] && anon=--anonymize
+  d=$(mktemp -d)/gtnh-support-$(date +%Y%m%d-%H%M%S)
+  mkdir -p "$d"
+  info "$(_t 'Collecting diagnostic data…')"
+  {
+    echo "gtnh:      $GTNH_CLI_VERSION"
+    echo "GTNH:      $(state_get version || echo none) (previous: $(state_get previous_version || echo none))"
+    echo "Java:      $(cat "$(java_home)/.release_name" 2>/dev/null || echo none)"
+    echo "OS:        $(. /etc/os-release && echo "$PRETTY_NAME")"
+    echo "Kernel:    $(uname -r) $(uname -m)"
+    echo "Python:    $(python3 --version 2>&1 || echo none)"
+    echo "Virt:      $(systemd-detect-virt 2>/dev/null || echo unknown)"
+    echo "Uptime:    $(uptime -p 2>/dev/null)"
+    echo "Date:      $(date -Is)"
+  } > "$d/versions.txt"
+  "$SELF" status --brief > "$d/status.txt" 2>&1 || true
+  "$SELF" doctor > "$d/doctor.txt" 2>&1 || true
+  "$SELF" jvm > "$d/jvm.txt" 2>&1 || true
+  { free -m; echo; df -hT "$GTNH_HOME" "$BACKUP_DIR" 2>/dev/null; echo; cat /proc/pressure/memory 2>/dev/null; } > "$d/resources.txt" 2>&1 || true
+  { systemctl status gtnh.service gtnh-web.service --no-pager -l 2>&1; echo; systemctl list-timers 'gtnh-*' --all --no-pager 2>&1; } > "$d/systemd.txt" || true
+  journalctl -u "$UNIT" -o short-iso -n 3000 --no-pager > "$d/journal-gtnh.txt" 2>&1 || true
+  journalctl -u gtnh-web.service -o short-iso -n 500 --no-pager > "$d/journal-gtnh-web.txt" 2>&1 || true
+  journalctl -u gtnh-backup.service -u gtnh-restart.service -o short-iso -n 300 --no-pager > "$d/journal-timers.txt" 2>&1 || true
+  cp "$CONF_FILE" "$d/gtnh.conf" 2>/dev/null || true
+  cp "$SERVER_DIR/server.properties" "$d/" 2>/dev/null || true
+  cp "$STATE/managed.list" "$d/" 2>/dev/null || true
+  {
+    echo "## mods-disabled.txt"; cat "$OVERLAY/mods-disabled.txt" 2>/dev/null
+    echo; echo "## config-set.txt"; cat "$OVERLAY/config-set.txt" 2>/dev/null
+    echo; echo "## overlay files"; find "$OVERLAY" -type f -printf '%P  %s B\n' 2>/dev/null | sort
+    echo; echo "## server mods"; find "$SERVER_DIR/mods" -type f -name '*.jar' -printf '%P\n' 2>/dev/null | sort
+  } > "$d/overlay.txt" 2>&1 || true
+  "$SELF" config changes > "$d/config-changes.txt" 2>&1 || true
+  ls -la "$BACKUP_DIR" > "$d/backups.txt" 2>&1 || true
+  if [[ -d $SERVER_DIR/crash-reports ]]; then
+    mkdir -p "$d/crash-reports"
+    find "$SERVER_DIR/crash-reports" -maxdepth 1 -type f -printf '%T@ %p\n' | sort -rn | head -n 3 | cut -d' ' -f2- \
+      | while IFS= read -r f; do cp "$f" "$d/crash-reports/"; done
+  fi
+  for f in fml-server-latest.log latest.log; do
+    if [[ -f $SERVER_DIR/logs/$f ]]; then tail -n 5000 "$SERVER_DIR/logs/$f" > "$d/$f"; fi
+  done
+  # Redact everything in place, then pack.
+  while IFS= read -r -d "" f; do redact $anon < "$f" > "$f.r" && mv "$f.r" "$f"; done < <(find "$d" -type f -print0)
+  out="/root/$(basename "$d").tar.gz"
+  tar -C "$(dirname "$d")" -czf "$out" "$(basename "$d")"
+  chmod 0600 "$out"
+  rm -rf "$(dirname "$d")"
+  ok "$(_t 'Diagnostic bundle: %s (%s)' "$out" "$(du -h --apparent-size "$out" | cut -f1)")"
+  if [[ -n $anon ]]; then info "$(_t 'Passwords, tokens and RCON are masked, and so are IP addresses and UUIDs. Review the bundle before sharing it.')"
+  else info "$(_t 'Passwords, tokens and RCON are masked. Review the bundle before sharing it.')"; fi
+  [[ -z $anon ]] && info "$(_t 'To also hide IP addresses and player UUIDs: gtnh support-bundle --anonymize')"
+  return 0
+}
+
+# Dashboard files, fetched as one unit: all validated in a temp dir first,
+# then swapped in, so a broken/partial download never replaces a working panel.
+WEB_FILES="gtnh-web gtnh-web.html gtnh-priv"
+web_fetch() {  # <repo raw base>
+  local base=$1 tmp f ok=1
+  command -v python3 >/dev/null || { warn "$(_t 'python3 is missing — web panel skipped.')"; return 1; }
+  tmp=$(mktemp -d)
+  for f in $WEB_FILES; do
+    if ! curl -fsSL "$base/src/$f" -o "$tmp/$f" 2>/dev/null || [[ ! -s $tmp/$f ]]; then
+      warn "$(_t 'Failed to download %s' "src/$f")"; ok=0; break
+    fi
+    case $f in
+      *.html) grep -qi '<html' "$tmp/$f" || { warn "$(_t 'src/%s does not look like HTML' "$f")"; ok=0; break; } ;;
+      gtnh-priv) bash -n "$tmp/$f" 2>/dev/null || { warn "$(_t 'src/%s has bash syntax errors' "$f")"; ok=0; break; } ;;
+      *) python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$tmp/$f" 2>/dev/null \
+           || { warn "$(_t 'src/%s has Python syntax errors' "$f")"; ok=0; break; } ;;
+    esac
+  done
+  if (( ok )); then
+    mkdir -p "$GTNH_HOME/bin"
+    for f in $WEB_FILES; do
+      case $f in
+        *.html) install -m 0644 "$tmp/$f" "$GTNH_HOME/bin/$f" ;;
+        gtnh-priv) install -o root -g root -m 0755 "$tmp/$f" "$GTNH_HOME/bin/$f" ;;
+        *) install -m 0755 "$tmp/$f" "$GTNH_HOME/bin/$f" ;;
+      esac
+    done
+  fi
+  rm -rf "$tmp"
+  (( ok ))
+}
+# ------------------------------------------------------------ self-update ---
+# stable: signed GitHub releases. SHA256SUMS is signed with minisign; every
+#         file is checked against it before anything is installed.
+# main:   head of the main branch, unsigned (development / testing only).
+RELEASE_FILES="gtnh gtnh-priv gtnh-web gtnh-web.html"
+release_base() {
+  [[ -n $RELEASE_BASE ]] && { echo "$RELEASE_BASE"; return; }
+  local repo=$GTNH_REPO
+  [[ -n $repo ]] || repo=$(sed -nE 's#^https://raw\.githubusercontent\.com/([^/]+/[^/]+)/.*#\1#p' <<<"$REPO_RAW")
+  [[ -n $repo && $repo != CHANGE_ME/* ]] || return 1
+  echo "https://github.com/$repo/releases"
+}
+release_url() {  # [version] → asset base URL
+  local base; base=$(release_base) || return 1
+  if [[ -z ${1:-} || $1 == latest ]]; then echo "$base/latest/download"; else echo "$base/download/v${1#v}"; fi
+}
+latest_release_version() {
+  local u; u=$(release_url latest) || return 1
+  curl -fsSL --max-time 20 "$u/VERSION" 2>/dev/null | head -n1 | tr -d '[:space:]'
+}
+# semver-ish: 1.0.0-beta.1 < 1.0.0 (sort -V alone would order them the other way)
+ver_lt() {
+  [[ $1 == "$2" ]] && return 1
+  local va=${1%%-*} vb=${2%%-*}
+  if [[ $va == "$vb" ]]; then
+    [[ $1 == *-* && $2 != *-* ]] && return 0
+    [[ $1 != *-* && $2 == *-* ]] && return 1
+    va=$1 vb=$2
+  fi
+  [[ $(printf '%s\n%s\n' "$va" "$vb" | sort -V | head -n1) == "$va" ]]
+}
+
+self_update_release() {  # <version|latest> <force 0|1>
+  local want=$1 force=$2 url tmp f new
+  [[ -n $SIGN_PUBKEY && $SIGN_PUBKEY != *CHANGE_ME* ]] \
+    || die "$(_t 'No release public key (SIGN_PUBKEY in %s). Unsigned channel: gtnh self-update --channel main' "$CONF_FILE")"
+  url=$(release_url "$want") || die "$(_t 'Release repository unknown — set GTNH_REPO=owner/name in %s.' "$CONF_FILE")"
+  command -v minisign >/dev/null || { info "$(_t 'Installing %s…' minisign)"; LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install -y -qq minisign >/dev/null 2>&1; } \
+    || die "$(_t 'minisign is missing (apt install minisign).')"
+  tmp=$(mktemp -d)   # left in /tmp if we die; removed on success
+  info "$(_t 'Downloading gtnh release (%s)…' "$want")"
+  curl -fsSL --retry 3 "$url/SHA256SUMS" -o "$tmp/SHA256SUMS" && curl -fsSL --retry 3 "$url/SHA256SUMS.minisig" -o "$tmp/SHA256SUMS.minisig" \
+    || die "$(_t 'Failed to download SHA256SUMS from %s' "$url")"
+  minisign -Vq -P "$SIGN_PUBKEY" -m "$tmp/SHA256SUMS" -x "$tmp/SHA256SUMS.minisig" >/dev/null 2>&1 \
+    || die "$(_t 'INVALID release SIGNATURE — nothing was installed. Please report this to the authors.')"
+  ok "$(_t 'Release signature valid.')"
+  for f in $RELEASE_FILES; do
+    grep -qE "^[0-9a-f]{64}  $f\$" "$tmp/SHA256SUMS" || die "$(_t 'SHA256SUMS does not cover %s — incomplete release.' "$f")"
+    curl -fsSL --retry 3 "$url/$f" -o "$tmp/$f" || die "$(_t 'Failed to download %s' "$f")"
+  done
+  ( cd "$tmp" && sha256sum -c --quiet --ignore-missing SHA256SUMS ) || die "$(_t 'Checksum mismatch — nothing was installed.')"
+  bash -n "$tmp/gtnh" && bash -n "$tmp/gtnh-priv" || die "$(_t 'The release has syntax errors.')"
+  new=$(sed -n 's/^GTNH_CLI_VERSION="\(.*\)"/\1/p' "$tmp/gtnh" | head -n1)
+  [[ -n $new ]] || die "$(_t 'Could not detect the version in the release.')"
+  if [[ $new == "$GTNH_CLI_VERSION" && $force == 0 ]]; then rm -rf "$tmp"; ok "$(_t 'gtnh %s — up to date.' "$new")"; return 0; fi
+  # Never go back silently (an attacker could serve an old, validly signed release)
+  if ver_lt "$new" "$GTNH_CLI_VERSION" && [[ $want == latest ]] && (( ! force )); then
+    die "$(_t 'Release %s is older than the installed %s — skipping (force: gtnh self-update --version %s --force).' "$new" "$GTNH_CLI_VERSION" "$new")"
+  fi
+  install -m 0755 "$tmp/gtnh" "$GTNH_HOME/bin/gtnh"
+  install -o root -g root -m 0755 "$tmp/gtnh-priv" "$GTNH_HOME/bin/gtnh-priv"
+  install -m 0755 "$tmp/gtnh-web" "$GTNH_HOME/bin/gtnh-web"
+  install -m 0644 "$tmp/gtnh-web.html" "$GTNH_HOME/bin/gtnh-web.html"
+  rm -rf "$tmp"
+  SELF_UPDATED=$new
+}
+
+cmd_self_update() {
+  need_root
+  local channel=$UPDATE_CHANNEL want=latest force=0
+  while (( $# )); do
+    case $1 in
+      --channel) channel=${2:-}; shift ;;
+      --version) want=${2:-}; shift ;;
+      --force) force=1 ;;
+      *) die "$(_t 'Usage: gtnh self-update [--channel stable|main] [--version X.Y.Z] [--force]')" ;;
+    esac; shift
+  done
+  SELF_UPDATED=""
+  case $channel in
+    stable) self_update_release "$want" "$force"; [[ -n $SELF_UPDATED ]] || return 0 ;;
+    main)
+      [[ $REPO_RAW != *CHANGE_ME* ]] || die "$(_t 'Set REPO_RAW in %s (repository URL).' "$CONF_FILE")"
+      warn "$(_t 'Channel main: code straight from the branch, WITHOUT signature verification.')"
+      local tmp; tmp=$(mktemp)
+      curl -fsSL "$REPO_RAW/src/gtnh" -o "$tmp" || die "$(_t 'Failed to download %s' "$REPO_RAW/src/gtnh")"
+      bash -n "$tmp" || die "$(_t 'The downloaded script has syntax errors — aborting.')"
+      install -m 0755 "$tmp" "$GTNH_HOME/bin/gtnh"; rm -f "$tmp"
+      web_fetch "$REPO_RAW" || warn "$(_t 'Failed to update the web panel — keeping the previous version.')" ;;
+    *) die "$(_t 'Unknown channel: %s (stable | main)' "$channel")" ;;
+  esac
+  "$GTNH_HOME/bin/gtnh" _web-setup
+  "$GTNH_HOME/bin/gtnh" _units
+  systemctl try-restart gtnh-web.service 2>/dev/null || true
+  ok "$(_t 'gtnh updated to %s (channel %s).' "$("$GTNH_HOME/bin/gtnh" version)" "$channel")"
+}
+
+# ------------------------------------------------------------------- setup ---
+write_units() {
+  cat > /etc/systemd/system/gtnh.service <<EOF
+[Unit]
+Description=GT New Horizons server
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=$GTNH_USER
+Group=$GTNH_USER
+WorkingDirectory=$SERVER_DIR
+RuntimeDirectory=gtnh
+RuntimeDirectoryMode=0770
+UMask=0007
+ExecStartPre=$GTNH_HOME/bin/gtnh _pre-start
+ExecStart=$GTNH_HOME/bin/gtnh _launch
+ExecStartPost=-$GTNH_HOME/bin/gtnh _post-start
+ExecStop=$GTNH_HOME/bin/gtnh _stop \$MAINPID
+TimeoutStartSec=$((START_TIMEOUT + 60))
+TimeoutStopSec=$((STOP_TIMEOUT + 60))
+KillMode=mixed
+SuccessExitStatus=0 130 143
+Restart=on-failure
+RestartSec=30
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat > /etc/systemd/system/gtnh-backup.service <<EOF
+[Unit]
+Description=GTNH scheduled backup
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=$GTNH_HOME/bin/gtnh backup create --tag auto --prune
+EOF
+  cat > /etc/systemd/system/gtnh-backup.timer <<'EOF'
+[Unit]
+Description=GTNH scheduled backup
+
+[Timer]
+OnCalendar=*-*-* 05:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  cat > /etc/systemd/system/gtnh-restart.service <<EOF
+[Unit]
+Description=GTNH scheduled restart (with player warning)
+
+[Service]
+Type=oneshot
+ExecStart=$GTNH_HOME/bin/gtnh restart
+EOF
+  cat > /etc/systemd/system/gtnh-restart.timer <<'EOF'
+[Unit]
+Description=GTNH scheduled restart
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+
+[Install]
+WantedBy=timers.target
+EOF
+  cat > /etc/systemd/system/gtnh-web.service <<EOF
+[Unit]
+Description=GTNH web dashboard (gtnh web)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$WEB_USER
+Group=$GTNH_USER
+SupplementaryGroups=systemd-journal
+UMask=0007
+ExecStart=/usr/bin/python3 $GTNH_HOME/bin/gtnh-web
+# sudo needs setuid, so NoNewPrivileges stays off; root actions run via
+# gtnh-priv in a separate transient unit, outside this sandbox.
+ProtectSystem=full
+ReadWritePaths=-$(dirname "$WEB_USERS")
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+}
+
+write_default_conf() {
+  mkdir -p "$(dirname "$CONF_FILE")"
+  cat > "$CONF_FILE" <<EOF
+# Konfiguracja gtnh — zmieniaj ręcznie albo przez: gtnh set KLUCZ wartość
+# Zmiany JVM działają po restarcie serwera (gtnh restart).
+
+REPO_RAW=$(printf '%q' "${INIT_REPO_RAW:-$REPO_RAW}")
+
+# --- Java / wydajność ---
+# JAVA_VERSION: auto = najnowsze LTS wspierane przez paczkę (2.9.x → 25)
+JAVA_VERSION=$(printf '%q' "${INIT_JAVA:-auto}")
+# HEAP: auto = RAM kontenera minus zapas dla systemu (max 16G); np. 10G
+HEAP=$(printf '%q' "${INIT_HEAP:-auto}")
+# GC: auto (g1 < 12G heap, zgc ≥ 12G) | g1 | zgc | shenandoah | pack
+GC=$(printf '%q' "${INIT_GC:-auto}")
+COMPACT_HEADERS=auto
+HUGEPAGES=auto
+JVM_EXTRA=""
+FML_AUTO_CONFIRM=no
+
+# --- Backupy ---
+BACKUP_KEEP=14
+BACKUP_KEEP_UPDATE=3
+BACKUP_ZSTD_LEVEL=3
+# BACKUP_HOOK='rclone copy "\$1" remote:gtnh/'
+BACKUP_HOOK=""
+
+# --- Restart ---
+RESTART_WARN="300 60 30 10 5"
+
+# --- Panel WWW (gtnh web) ---
+WEB_PORT=8080
+WEB_BIND=0.0.0.0
+# Za reverse proxy (np. Nginx Proxy Manager): ufaj X-Forwarded-For/Proto tylko z tych adresów
+WEB_TRUST_PROXY=no
+WEB_PROXY_FROM=""
+EOF
+}
+
+cmd__setup() {
+  need_root
+  id "$GTNH_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$GTNH_HOME" --shell /usr/sbin/nologin "$GTNH_USER"
+  # _post-start (runs as $GTNH_USER) reads the unit's journal
+  getent group systemd-journal >/dev/null && usermod -aG systemd-journal "$GTNH_USER"
+  mkdir -p "$GTNH_HOME"/{bin,releases,downloads,java,state,server} "$BACKUP_DIR" \
+           "$OVERLAY"/{mods,config,root,hooks/post-build.d}
+  [[ $SELF == "$GTNH_HOME/bin/gtnh" ]] || install -m 0755 "$SELF" "$GTNH_HOME/bin/gtnh"
+  ln -sf "$GTNH_HOME/bin/gtnh" /usr/local/bin/gtnh
+  [[ -f $CONF_FILE ]] || write_default_conf
+  [[ -f $OVERLAY/mods-disabled.txt ]] || printf '# Mody z paczki do wyłączenia — jeden wzorzec (glob) na linię, np.:\n# journeymap*\n' > "$OVERLAY/mods-disabled.txt"
+  [[ -f $OVERLAY/config-set.txt ]] || printf '# Pojedyncze ustawienia w configach, nakładane po każdej aktualizacji.\n# Format: plik|klucz|wartość   (plik względem katalogu serwera)\n# config/GregTech/GregTech.cfg|someKey|true\n' > "$OVERLAY/config-set.txt"
+  chown -R "$GTNH_USER:$GTNH_USER" "$GTNH_HOME/state" "$BACKUP_DIR"
+  chmod 0750 "$BACKUP_DIR"
+  setup_web_user
+  fix_perms
+  cat > /etc/profile.d/gtnh.sh <<'EOF'
+[ -t 1 ] && [ "$(id -u)" = 0 ] && command -v gtnh >/dev/null && {
+  echo; gtnh status --brief 2>/dev/null | head -n 4
+  echo; echo "  Wpisz 'gtnh' aby otworzyć menu, 'gtnh help' — lista poleceń."; echo
+}
+EOF
+  write_units
+  # Backups: ServerUtilities in-game backups are on by default; the gtnh-backup
+  # timer (full tar.zst incl. configs) is opt-in: gtnh schedule backup daily
+  systemctl enable gtnh.service >/dev/null 2>&1
+  ok "$(_t 'gtnh %s installed in %s.' "$GTNH_CLI_VERSION" "$GTNH_HOME")"
+}
+
+# The dashboard runs as $WEB_USER (group $GTNH_USER); root-only actions go
+# through sudo $GTNH_HOME/bin/gtnh-priv, which whitelists the allowed calls.
+WEB_USER=gtnh-web
+setup_web_user() {
+  id "$WEB_USER" >/dev/null 2>&1 || useradd --system --gid "$GTNH_USER" --no-create-home \
+      --home-dir /nonexistent --shell /usr/sbin/nologin "$WEB_USER"
+  getent group systemd-journal >/dev/null && usermod -aG systemd-journal "$WEB_USER"
+  command -v sudo >/dev/null || LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo >/dev/null 2>&1 || warn "$(_t 'Failed to install sudo.')"
+  install -d -o "$WEB_USER" -g "$GTNH_USER" -m 0700 "$(dirname "$WEB_USERS")"
+  install -d -o root -g "$GTNH_USER" -m 2770 "$STATE/upload"
+  install -d -o "$GTNH_USER" -g "$GTNH_USER" -m 2770 "$BACKUP_DIR"   # dashboard admins may delete backups
+  if [[ -f /etc/gtnh/jvm-custom.args && ! -e $OVERLAY/jvm-custom.args ]]; then
+    mv /etc/gtnh/jvm-custom.args "$OVERLAY/jvm-custom.args"
+  fi
+  if [[ -x $GTNH_HOME/bin/gtnh-priv ]]; then
+    chown root:root "$GTNH_HOME/bin" "$GTNH_HOME/bin/gtnh-priv"; chmod 0755 "$GTNH_HOME/bin"
+    local tmp; tmp=$(mktemp)
+    printf '# gtnh web dashboard: privileged actions, validated by gtnh-priv\n%s ALL=(root) NOPASSWD: %s *\n' \
+      "$WEB_USER" "$GTNH_HOME/bin/gtnh-priv" > "$tmp"
+    if visudo -cqf "$tmp" 2>/dev/null; then install -m 0440 "$tmp" /etc/sudoers.d/gtnh-web
+    else warn "$(_t 'The sudoers rule for the panel failed validation — skipping.')"; fi
+    rm -f "$tmp"
+  fi
+}
+# server/ and overlay/ are shared by the server ($GTNH_USER) and the dashboard
+# (group $GTNH_USER): group-writable, setgid directories keep the group.
+fix_perms() {
+  local d
+  for d in "$SERVER_DIR" "$OVERLAY"; do
+    [[ -d $d ]] || continue
+    chown -R "$GTNH_USER:$GTNH_USER" "$d"
+    chmod -R u+rwX,g+rwX,o-rwx "$d"
+    find "$d" -type d -exec chmod g+s {} +
+  done
+}
+
+# -------------------------------------------------------------------- menu ---
+pause() { [[ -t 0 ]] && read -rp "${C_D}$(_t '[Enter] to return to the menu')${C_0}" _ || true; }
+wt() { whiptail --title "GTNH Manager" "$@" 3>&1 1>&2 2>&3; }
+run_sub() { "$SELF" "$@" || true; pause; }
+
+menu_mods() {
+  local c v
+  while c=$(wt --menu "$(_t 'Mods — changes go to overlay and survive updates')" 20 76 10 \
+      list "$(_t 'Active mods')" extra "$(_t 'My extra mods')" disabled "$(_t 'Disabled pack mods')" \
+      add "$(_t 'Add a mod (URL or path to a .jar)')" disable "$(_t 'Disable a pack mod')" enable "$(_t 'Re-enable')" \
+      remove "$(_t 'Remove my extra mod')" rebuild "$(_t 'Apply changes (rebuild)')"); do
+    case $c in
+      list) "$SELF" mods list | less ;;
+      extra) run_sub mods list --extra ;;
+      disabled) run_sub mods list --disabled ;;
+      add) v=$(wt --inputbox "$(_t 'URL or path to a .jar file:')" 10 76) && [[ -n $v ]] && run_sub mods add "$v" ;;
+      disable) v=$(wt --inputbox "$(_t 'Mod name/pattern (e.g. journeymap*):')" 10 76) && [[ -n $v ]] && run_sub mods disable "$v" ;;
+      enable) v=$(wt --inputbox "$(_t 'Pattern to enable:\n%s' "$(cmd_mods list --disabled | head -n 10)")" 18 76) && [[ -n $v ]] && run_sub mods enable "$v" ;;
+      remove) v=$(wt --inputbox "$(_t 'File in overlay/mods:\n%s' "$(cmd_mods list --extra | head -n 10)")" 18 76) && [[ -n $v ]] && run_sub mods remove "$v" ;;
+      rebuild) run_sub rebuild ;;
+    esac
+  done
+}
+menu_config() {
+  local c f k v
+  while c=$(wt --menu "$(_t 'Mod configuration')" 18 76 8 \
+      changes "$(_t 'Show changed configs')" capture "$(_t 'Save changes to overlay (survive updates)')" \
+      edit "$(_t 'Edit a config (in overlay)')" set "$(_t 'Set a single key')" list "$(_t 'My overrides')" \
+      props "server.properties"); do
+    case $c in
+      changes) run_sub config changes ;;
+      capture) run_sub config capture --all ;;
+      edit) f=$(wt --inputbox "$(_t 'File relative to config/ (e.g. GregTech/GregTech.cfg):')" 10 76) && [[ -n $f ]] && run_sub config edit "$f" ;;
+      set) f=$(wt --inputbox "$(_t 'File (e.g. config/GregTech/GregTech.cfg):')" 10 76) && k=$(wt --inputbox "$(_t 'Key:')" 10 76) \
+             && v=$(wt --inputbox "$(_t 'Value:')" 10 76) && run_sub config set "$f" "$k" "$v" ;;
+      list) run_sub config list ;;
+      props) "${EDITOR:-nano}" "$SERVER_DIR/server.properties"; chown "$GTNH_USER:" "$SERVER_DIR/server.properties" ;;
+    esac
+  done
+}
+menu_restore() {
+  local -a items=() b
+  while IFS= read -r b; do items+=("$b" ""); done < <(backup_list | head -n 30)
+  (( ${#items[@]} )) || { wt --msgbox "$(_t 'No backups.')" 8 40; return; }
+  b=$(wt --menu "$(_t 'Choose a backup to restore')" 22 90 14 "${items[@]}") || return
+  run_sub backup restore "$b"
+}
+menu_schedule() {
+  local c v
+  c=$(wt --menu "$(_t 'Schedule')" 14 70 4 show "$(_t 'Show')" backup "$(_t "Backup (e.g. '*-*-* 05:00' or off)")" restart "$(_t "Restart (e.g. '*-*-* 04:30' or off)")") || return
+  [[ $c == show ]] && { run_sub schedule show; return; }
+  v=$(wt --inputbox "$(_t "When? systemd OnCalendar format, e.g. '*-*-* 04:30', 'daily', 'Mon *-*-* 03:00', or 'off'")" 10 76) || return
+  run_sub schedule "$c" "$v"
+}
+cmd_menu() {
+  command -v whiptail >/dev/null || { cmd_help; return; }
+  local c
+  while :; do
+    c=$(wt --menu "$(_t 'GTNH %s | server: %s' "$(state_get version || echo '—')" "$(svc_state)")" 25 72 17 \
+        status "Status" start "$(_t 'Start')" stop "$(_t 'Stop (warns players)')" restart "$(_t 'Restart (warns players)')" \
+        console "$(_t 'Server console')" logs "$(_t 'Live logs')" check "$(_t 'Check for updates')" update "$(_t 'Update GTNH')" \
+        backup "$(_t 'Back up now')" restore "$(_t 'Restore a backup')" mods "$(_t 'Mods')" config "$(_t 'Configuration')" \
+        java "$(_t 'Java: update')" settings "$(_t 'Settings (gtnh.conf)')" schedule "$(_t 'Schedule')" web "$(_t 'Web panel: address and password')" doctor "$(_t 'Diagnostics')") || break
+    case $c in
+      status) run_sub status ;;
+      start) run_sub start ;;
+      stop) run_sub stop ;;
+      restart) run_sub restart ;;
+      console) "$SELF" console || true ;;
+      logs) "$SELF" logs -f || true ;;
+      check) run_sub check ;;
+      update) run_sub update ;;
+      backup) run_sub backup create ;;
+      restore) menu_restore ;;
+      mods) menu_mods ;;
+      config) menu_config ;;
+      java) run_sub java update ;;
+      settings) "${EDITOR:-nano}" "$CONF_FILE" ;;
+      schedule) menu_schedule ;;
+      web) run_sub web ;;
+      doctor) run_sub doctor ;;
+    esac
+  done
+}
+
+cmd_restart() {
+  need_root
+  local mode=warn; [[ ${1:-} == --now ]] && mode=now
+  if ! running; then server_start; return; fi
+  [[ $mode == warn ]] && countdown "$(_t 'Server restart')"
+  server_stop now
+  server_start
+}
+
+cmd_help() {
+  if [[ $GTNH_I18N == pl ]]; then
+    cat <<EOF
+${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
+
+  ${C_BOLD}gtnh${C_0}                         menu interaktywne
+  status | doctor              stan serwera / diagnostyka
+  start | stop [--now] | restart [--now]
+  console                      konsola na żywo   ·  cmd <komenda>   pojedyncza komenda
+  logs [-f | -n N | --file]
+
+  check                        sprawdź aktualizacje (GTNH, Java, gtnh)
+  update [wersja|URL|plik.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
+  rollback                     wróć do poprzedniej wersji (+ świat sprzed aktualizacji)
+  rebuild                      złóż serwer ponownie (zastosuj overlay)
+
+  backup [create [--tag X] | list | restore <plik|latest> | prune]
+  schedule [show | backup <kiedy|off> | restart <kiedy|off>]
+
+  mods [list [--extra|--disabled] | search X | add URL|PLIK | remove PLIK | disable WZORZEC | enable WZORZEC]
+  config [changes | capture [--all|plik…] | diff F | edit F | set F K V | get F [K] | unset F K | list]
+  prop [list | get K | set K V]          server.properties
+
+  java [show | update | install N | use N|auto]
+  jvm                          pokaż pełną linię uruchomienia JVM
+  set KLUCZ WARTOŚĆ            zmień ustawienie w $CONF_FILE
+  web [show | enable | disable | users | user add|passwd|role|disable|enable|del LOGIN]   panel WWW (port 8080, konta z rolami)
+  support-bundle [--anonymize]  paczka diagnostyczna do zgłoszenia błędu (bez haseł)
+  self-update [--channel stable|main] [--version X] [--force]   podpisana aktualizacja narzędzia
+  eula accept | cleanup | version
+EOF
+  else
+    cat <<EOF
+${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
+
+  ${C_BOLD}gtnh${C_0}                         interactive menu
+  status | doctor              server status / diagnostics
+  start | stop [--now] | restart [--now]
+  console                      live console   ·  cmd <command>   single command
+  logs [-f | -n N | --file]
+
+  check                        check for updates (GTNH, Java, gtnh)
+  update [version|URL|file.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
+  rollback                     return to the previous version (+ the pre-update world)
+  rebuild                      rebuild the server (apply overlay)
+
+  backup [create [--tag X] | list | restore <file|latest> | prune]
+  schedule [show | backup <when|off> | restart <when|off>]
+
+  mods [list [--extra|--disabled] | search X | add URL|FILE | remove FILE | disable PATTERN | enable PATTERN]
+  config [changes | capture [--all|file…] | diff F | edit F | set F K V | get F [K] | unset F K | list]
+  prop [list | get K | set K V]          server.properties
+
+  java [show | update | install N | use N|auto]
+  jvm                          show the full JVM command line
+  set KEY VALUE                change a setting in $CONF_FILE
+  web [show | enable | disable | users | user add|passwd|role|disable|enable|del LOGIN]   web panel (port 8080, accounts with roles)
+  support-bundle [--anonymize]  diagnostic bundle for bug reports (no passwords)
+  self-update [--channel stable|main] [--version X] [--force]   signed tool update
+  eula accept | cleanup | version
+EOF
+  fi
+}
+
+# -------------------------------------------------------------------- main ---
+main() {
+  # Global -y/--yes: answer "yes" to every confirmation (unattended use)
+  local -a args=() a
+  for a in "$@"; do case $a in -y|--yes) ASSUME_YES=1 ;; *) args+=("$a") ;; esac; done
+  set -- "${args[@]}"
+  local c=${1:-menu}; shift || true
+  case $c in
+    menu) cmd_menu ;;
+    status) cmd_status "$@" ;;
+    start) server_start ;;
+    stop) [[ ${1:-} == --now ]] && server_stop now || server_stop warn ;;
+    restart) cmd_restart "$@" ;;
+    console) cmd_console ;;
+    cmd|send) cmd_cmd "$@" ;;
+    logs|log) cmd_logs "$@" ;;
+    check) cmd_check ;;
+    update|upgrade) cmd_update "$@" ;;
+    rollback) cmd_rollback ;;
+    rebuild|apply) cmd_rebuild ;;
+    backup|backups) cmd_backup "$@" ;;
+    schedule) cmd_schedule "$@" ;;
+    mods|mod) cmd_mods "$@" ;;
+    config|cfg) cmd_config "$@" ;;
+    prop|props) cmd_prop "$@" ;;
+    java) cmd_java "$@" ;;
+    jvm) cmd_jvm ;;
+    set) cmd_set "$@" ;;
+    eula) cmd_eula "$@" ;;
+    web) cmd_web "$@" ;;
+    doctor) cmd_doctor ;;
+    cleanup) cmd_cleanup ;;
+    support-bundle|bundle) cmd_support_bundle "$@" ;;
+    self-update) cmd_self_update "$@" ;;
+    version|-v|--version) echo "$GTNH_CLI_VERSION" ;;
+    help|-h|--help) cmd_help ;;
+    _setup) cmd__setup ;;
+    _units) need_root; write_units ;;
+    _web-setup) need_root; setup_web_user; fix_perms ;;
+    _web-fetch) need_root; web_fetch "${1:-$REPO_RAW}" && ok "$(_t 'Web panel downloaded.')" ;;
+    _pre-start) cmd__pre_start ;;
+    _launch) cmd__launch ;;
+    _post-start) cmd__post_start ;;
+    _stop) cmd__stop "$@" ;;
+    *) cmd_help; warn "$(_t 'Unknown command: %s' "$c")"; exit 1 ;;
+  esac
+}
+# Polish translations: PL_MSG["English format"]="Polish format" (same %s order).
+PL_MSG+=(
+  ['Y/n']='T/n'
+  ['y/N']='t/N'
+  ['This command requires root.']='To polecenie wymaga roota.'
+  ['Server is not running.']='Serwer nie działa.'
+  ['Server is still starting — no countdown.']='Serwer jeszcze startuje — bez odliczania.'
+  ['No players online — no countdown.']='Brak graczy online — bez odliczania.'
+  ['[Server] %s in %s']='[Serwer] %s za %s'
+  ['%s in %s (players: %s)']='%s za %s (gracze: %s)'
+  ['[Server] %s — NOW']='[Serwer] %s — TERAZ'
+  ['Server is already running.']='Serwer już działa.'
+  ['Server is not installed (run: gtnh update).']='Serwer nie jest zainstalowany (uruchom: gtnh update).'
+  ['Failed to start the service — check: systemctl status gtnh']='Nie udało się uruchomić usługi — sprawdź: systemctl status gtnh'
+  ['Starting the server… (GTNH usually takes 1–5 min to start)']='Uruchamiam serwer… (start GTNH trwa zwykle 1–5 min)'
+  ['Ctrl-C stops watching; the server keeps starting.']='Ctrl-C przerywa podgląd, serwer startuje dalej.'
+  ['Server ready.']='Serwer gotowy.'
+  ['Server did not report ready within %ss.']='Serwer nie zgłosił gotowości w %ss.'
+  ['Server stopped during startup — check: gtnh logs']='Serwer się zatrzymał podczas startu — sprawdź: gtnh logs'
+  ['Server shutdown']='Wyłączenie serwera'
+  ['Stopping the server (saving the world)…']='Zatrzymuję serwer (zapis świata)…'
+  ['Stopped.']='Zatrzymany.'
+  ['Unsupported architecture: %s']='Nieobsługiwana architektura: %s'
+  ['Temurin %s (%s) not found in the Adoptium API.']='Brak Temurin %s (%s) w API Adoptium.'
+  ['Java %s is up to date (%s).']='Java %s jest aktualna (%s).'
+  ['Downloading %s (%s, %s)…']='Pobieram %s (%s, %s)…'
+  ['Java checksum mismatch.']='Błędna suma kontrolna Javy.'
+  ['Installed %s → %s']='Zainstalowano %s → %s'
+  ['The new Java takes effect after a server restart.']='Nowa Java zadziała po restarcie serwera.'
+  ['Invalid HEAP value: %s']='Nieprawidłowa wartość HEAP: %s'
+  ['Launch jar not found in %s']='Nie znaleziono jara startowego w %s'
+  ['JVM_MODE=custom, but %s is empty.']='JVM_MODE=custom, ale %s jest pusty.'
+  ['Unknown GC: %s']='Nieznany GC: %s'
+  ['Minecraft EULA not accepted (gtnh eula accept).']='EULA Minecrafta nie jest zaakceptowana (gtnh eula accept).'
+  ['Java %s is missing — run: gtnh java update']='Brak Javy %s — uruchom: gtnh java update'
+  ['Could not determine the latest version — specify it, e.g.: gtnh update 2.9.3']='Nie udało się ustalić najnowszej wersji — podaj ją ręcznie, np.: gtnh update 2.9.3'
+  ['GTNH server pack %s not found (Java 17+).']='Nie znaleziono paczki serwerowej GTNH %s (Java 17+).'
+  ['Java 8 packs are not supported — use the Java 17+ variant.']='Paczki dla Javy 8 nie są wspierane — użyj wariantu Java 17+.'
+  ["Could not detect the version from the name '%s' (set GTNH_FORCE_VERSION=x.y.z)."]="Nie rozpoznano wersji z nazwy '%s' (ustaw GTNH_FORCE_VERSION=x.y.z)."
+  ['Pack %s is already downloaded.']='Paczka %s jest już pobrana.'
+  ['Downloading %s…']='Pobieram %s…'
+  ['Verifying the archive…']='Weryfikuję archiwum…'
+  ['The archive is corrupted.']='Archiwum jest uszkodzone.'
+  ['The archive does not look like a GTNH server pack.']='Archiwum nie wygląda na paczkę serwerową GTNH.'
+  ['Pack %s ready (%s).']='Paczka %s gotowa (%s).'
+  ['Removed old pack %s']='Usunięto starą paczkę %s'
+  ['config-set: file %s not found']='config-set: brak pliku %s'
+  ["config-set: key '%s' not found in %s"]="config-set: klucz '%s' nie znaleziony w %s"
+  ['Pack %s not found in %s']='Brak paczki %s w %s'
+  ['Stop the server before rebuilding.']='Zatrzymaj serwer przed przebudową.'
+  ['Building GTNH %s instance…']='Składam instancję GTNH %s…'
+  ["mods-disabled: pattern '%s' matches no mod"]="mods-disabled: wzorzec '%s' nie pasuje do żadnego moda"
+  ['Hook %s failed']='Hook %s zakończył się błędem'
+  ['Instance %s built (%s mods).']='Instancja %s złożona (%s modów).'
+  ['File %s not found']='Brak pliku %s'
+  ['Saved to overlay: %s']='Zapisano do overlay: %s'
+  ['Changed configs that are not in overlay (the update will overwrite them):']='Zmienione configi, których nie ma w overlay (aktualizacja je nadpisze):'
+  ['Save them to overlay/config (applied on top of the new version)?']='Zapisać je do overlay/config (będą nakładane na nową wersję)?'
+  ['Safety copy of the changes: %s']='Kopia bezpieczeństwa zmian: %s'
+  ['Not enough space in %s (%s MB).']='Za mało miejsca w %s (%s MB).'
+  ['Saving the world (save-all)…']='Zapisuję świat (save-all)…'
+  ['World save not confirmed — continuing.']='Nie potwierdzono zapisu świata — kontynuuję.'
+  ['Creating backup → %s']='Tworzę backup → %s'
+  ['tar failed (%s).']='tar zakończył się błędem (%s).'
+  ['Backup ready: %s']='Backup gotowy: %s'
+  ['Backup hook: %s']='Hook backupu: %s'
+  ['BACKUP_HOOK failed']='BACKUP_HOOK zakończył się błędem'
+  ['Removed old backup %s']='Usunięto stary backup %s'
+  ['Backup not found: %s']='Nie znaleziono backupu: %s'
+  ['The backup has no version metadata.']='Backup nie zawiera metadanych wersji.'
+  ['Restore %s (GTNH %s)? The current state will be moved aside.']='Przywrócić %s (GTNH %s)? Obecny stan zostanie odsunięty na bok.'
+  ['Extracting the backup…']='Rozpakowuję backup…'
+  ['Restored. Previous state: %s (remove: gtnh cleanup)']='Przywrócono. Poprzedni stan: %s (usuń: gtnh cleanup)'
+  ['State:']='Stan:'
+  ['%s● running%s since %s']='%s● działa%s od %s'
+  ['%s● starting%s']='%s● uruchamia się%s'
+  ['%s● failed%s (gtnh logs)']='%s● błąd%s (gtnh logs)'
+  ['%s○ stopped%s']='%s○ zatrzymany%s'
+  ['Process:']='Proces:'
+  ['Players:']='Gracze:'
+  ['not installed']='niezainstalowana'
+  ['CT RAM:']='RAM CT:'
+  ['Disk:']='Dysk:'
+  ['%s free']='%s wolne'
+  ['Address:']='Adres:'
+  ['+%s mods, −%s patterns, %s config overrides']='+%s modów, −%s wzorców, %s nadpisanych configów'
+  ['none']='brak'
+  ['GTNH: %s — up to date.']='GTNH: %s — aktualna.'
+  ['GTNH: %s → %s available (gtnh update)']='GTNH: %s → dostępna %s (gtnh update)'
+  ['Java %s: %s — up to date.']='Java %s: %s — aktualna.'
+  ['Update plan: GTNH %s → %s']='Plan aktualizacji: GTNH %s → %s'
+  ['Java: %s → %s (will be installed automatically)']='Java: %s → %s (zostanie zainstalowana automatycznie)'
+  ['Pack mods: %s new, %s removed, %s updated']='Mody w paczce: %s nowych, %s usuniętych, %s zaktualizowanych'
+  ['… and %s more (full list below)']='… i %s więcej (pełna lista niżej)'
+  ['Pack mods: %s (no pack %s to compare with)']='Mody w paczce: %s (brak paczki %s do porównania)'
+  ["overlay/mods/%s: pack %s already ships %s. Two versions of a mod = crash. Remove yours: gtnh mods remove '%s'"]="overlay/mods/%s: paczka %s zawiera już %s. Dwie wersje moda = crash. Usuń swoją: gtnh mods remove '%s'"
+  ["mods-disabled.txt: '%s' matches no mod in %s (removed or renamed)"]="mods-disabled.txt: '%s' nie pasuje do żadnego moda w %s (usunięty albo zmienił nazwę)"
+  ['overlay/config/%s: pack %s no longer has this file (mod removed?)']='overlay/config/%s: paczka %s już nie ma tego pliku (mod usunięty?)'
+  ['overlay/config/%s: pack %s changes this file, and your copy will overwrite it entirely.']='overlay/config/%s: paczka %s zmienia ten plik, a Twoja kopia nadpisze go w całości.'
+  ['check: diff %s %s']='sprawdź: diff %s %s'
+  ['better: single keys in overlay/config-set.txt']='lepiej: pojedyncze klucze w overlay/config-set.txt'
+  ["config-set.txt: key '%s' no longer exists in %s (%s)"]="config-set.txt: klucza '%s' nie ma już w %s (%s)"
+  ['Pack changelog: %s (%s mods updated)']='Changelog paczki: %s (%s modów zaktualizowanych)'
+  ['Low disk space: %s MB free, ~%s MB needed (backup + pack).']='Mało miejsca: wolne %s MB, potrzeba ~%s MB (backup + paczka).'
+  ['Disk space: %s MB free, ~%s MB needed']='Miejsce na dysku: wolne %s MB, potrzeba ~%s MB'
+  ['Full list of mod changes: %s']='Pełna lista zmian modów: %s'
+  ['To review: %s (above).']='Do sprawdzenia: %s (powyżej).'
+  ['No conflicts with your modifications.']='Brak konfliktów z Twoimi modyfikacjami.'
+  ['No GTNH %s.x pack found — specify the intermediate versions manually (gtnh update %s.N).']='Nie znaleziono paczki GTNH %s.x — podaj kolejne wersje ręcznie (gtnh update %s.N).'
+  ['Migrating the world in %s: starting the server, waiting until ready…']='Migracja świata w %s: start serwera, czekam na gotowość…'
+  ['World migrated by %s.']='Świat zmigrowany przez %s.'
+  ['Unknown option: %s']='Nieznana opcja: %s'
+  ['GTNH %s is already installed.']='Masz już GTNH %s.'
+  ['Downgrading %s → %s would corrupt the world (ID maps). Use: gtnh rollback  (or --force if you know what you are doing).']='Downgrade %s → %s uszkodziłby świat (mapy ID). Użyj: gtnh rollback  (albo --force, jeśli wiesz, co robisz).'
+  ['Skipping major versions (%s → %s) — GTNH does not support this (--no-steps).']='Przeskakujesz wersje główne (%s → %s) — GTNH tego nie wspiera (--no-steps).'
+  ['Major version jump, but there is no world yet — one step is enough.']='Przeskok wersji głównych, ale nie ma jeszcze świata — wystarczy jeden krok.'
+  ['Major version jump (%s → %s): looking for intermediate versions…']='Przeskok wersji głównych (%s → %s): szukam wersji pośrednich…'
+  ['GTNH must be updated one major version at a time. Plan: %s']='GTNH wymaga aktualizacji po kolei. Plan: %s'
+  ['Each intermediate step starts the server once (world migration) and stops it.']='Każdy krok pośredni uruchomi serwer raz (migracja świata) i go zatrzyma.'
+  ['Intermediate steps need to start the server — first run: gtnh eula accept']='Kroki pośrednie wymagają startu serwera — najpierw: gtnh eula accept'
+  ['Intermediate steps (%s) are downloaded only during the real update.']='Kroki pośrednie (%s) zostaną pobrane dopiero przy prawdziwej aktualizacji.'
+  ['Dry run (--dry-run): nothing changed. The downloaded pack %s stays in %s.']='Próba (--dry-run): nic nie zmieniono. Pobrana paczka %s zostaje w %s.'
+  ['Update GTNH %s → %s?']='Aktualizować GTNH %s → %s?'
+  ['Server update']='Aktualizacja serwera'
+  ['If a step fails: gtnh rollback restores %s together with the world.']='Jeśli krok się nie powiedzie: gtnh rollback przywróci %s razem ze światem.'
+  ['── Intermediate step: GTNH %s ──']='── Krok pośredni: GTNH %s ──'
+  ['The first start after the update confirms block ID changes automatically (fml.queryResult=confirm).']='Pierwszy start po aktualizacji automatycznie zatwierdzi zmiany ID bloków (fml.queryResult=confirm).'
+  ['GTNH %s installed.']='GTNH %s zainstalowany.'
+  ['No previous version to restore.']='Brak poprzedniej wersji do przywrócenia.'
+  ['No pre-update backup for version %s — rollback undoes only the latest update (gtnh backup list).']='Brak backupu sprzed aktualizacji do wersji %s — rollback cofa tylko ostatnią aktualizację (gtnh backup list).'
+  ['Rolling back to %s restores the world from backup %s — progress since the update will be lost.']='Rollback do %s przywróci świat z backupu %s — postęp od aktualizacji zostanie utracony.'
+  ['No version installed.']='Brak zainstalowanej wersji.'
+  ['Rebuilding requires a server restart. Continue?']='Przebudowa wymaga restartu serwera. Kontynuować?'
+  ['Server restart']='Restart serwera'
+  ["Server console — type a command (without /). 'exit' or Ctrl-D quits. 'stop' stops the server."]="Konsola serwera — wpisz komendę (bez /). 'exit' lub Ctrl-D wychodzi. 'stop' zatrzyma serwer."
+  ['Usage: gtnh cmd <server command>']='Użycie: gtnh cmd <komenda serwera>'
+  ['Usage: gtnh backup [create [--tag X] [--prune] | list | restore <file|latest> | prune]']='Użycie: gtnh backup [create [--tag X] [--prune] | list | restore <plik|latest> | prune]'
+  ['Usage: gtnh mods search <text>']='Użycie: gtnh mods search <tekst>'
+  ["Usage: gtnh mods disable <pattern>   (e.g. 'journeymap*' or the exact jar name)"]="Użycie: gtnh mods disable <wzorzec>   (np. 'journeymap*' albo dokładna nazwa jara)"
+  ['Already disabled: %s']='Już wyłączony: %s'
+  ['The pattern matches no mod in the pack.']='Wzorzec nie pasuje do żadnego moda w paczce.'
+  ['Will be disabled:']='Wyłączone zostaną:'
+  ['Added to mods-disabled.txt: %s']='Dodano do mods-disabled.txt: %s'
+  ['Usage: gtnh mods enable <pattern>']='Użycie: gtnh mods enable <wzorzec>'
+  ['No such pattern in mods-disabled.txt']='Nie ma takiego wzorca w mods-disabled.txt'
+  ['Enabled: %s']='Włączono: %s'
+  ['Usage: gtnh mods add <url|file.jar>']='Użycie: gtnh mods add <url|plik.jar>'
+  ['The URL must point to a .jar file']='URL musi wskazywać plik .jar'
+  ['This is not a valid .jar file']='To nie jest poprawny plik .jar'
+  ["The pack already has a similar mod (%s*). If yours is a newer version, disable the old one: gtnh mods disable '%s*'"]="W paczce jest już podobny mod (%s*). Jeśli to nowsza wersja, wyłącz starą: gtnh mods disable '%s*'"
+  ['Added: %s']='Dodano: %s'
+  ['Usage: gtnh mods remove <file.jar>']='Użycie: gtnh mods remove <plik.jar>'
+  ['%s not found']='Brak %s'
+  ['Removed %s']='Usunięto %s'
+  ['Usage: gtnh mods [list [--extra|--disabled] | search X | disable P | enable P | add URL|FILE | remove FILE]']='Użycie: gtnh mods [list [--extra|--disabled] | search X | disable P | enable P | add URL|PLIK | remove PLIK]'
+  ['Apply the changes: %sgtnh rebuild%s (restarts the server if it is running).']='Zastosuj zmiany: %sgtnh rebuild%s (zrestartuje serwer, jeśli działa).'
+  ['No baseline yet (it is taken after the first start of each version).']='Brak punktu odniesienia (powstaje po pierwszym starcie danej wersji).'
+  ['No config changes since this version started.']='Brak zmian w configach od startu tej wersji.'
+  ['Changed since the first start of version %s:']='Zmienione od pierwszego startu wersji %s:'
+  ['%s (in overlay)']='%s (w overlay)'
+  ['Keep them across updates: gtnh config capture [--all | file…]']='Zachowaj je na aktualizacje: gtnh config capture [--all | plik…]'
+  ['Nothing to save.']='Nic do zapisania.'
+  ['Usage: gtnh config diff <file in config/>']='Użycie: gtnh config diff <plik w config/>'
+  ['Usage: gtnh config edit <file in config/>']='Użycie: gtnh config edit <plik w config/>'
+  ['Saved in %s']='Zapisano w %s'
+  ['Usage: gtnh config set <file> <key> <value>   (file relative to the server directory, e.g. config/GregTech/GregTech.cfg)']='Użycie: gtnh config set <plik> <klucz> <wartość>   (plik względem katalogu serwera, np. config/GregTech/GregTech.cfg)'
+  ["Key/value must not contain '|'"]="Klucz/wartość nie mogą zawierać '|'"
+  ['Not set (check the key name: gtnh config get %s %s)']='Nie ustawiono (sprawdź nazwę klucza: gtnh config get %s %s)'
+  ['%s: %s = %s (saved in overlay/config-set.txt)']='%s: %s = %s (zapamiętane w overlay/config-set.txt)'
+  ['Server restart required (gtnh restart).']='Wymaga restartu serwera (gtnh restart).'
+  ['Usage: gtnh config get <file> [key]']='Użycie: gtnh config get <plik> [klucz]'
+  ['Key not found']='Nie znaleziono klucza'
+  ['Usage: gtnh config unset <file> <key>']='Użycie: gtnh config unset <plik> <klucz>'
+  ['Rule removed (the value returns to the default on the next gtnh rebuild).']='Usunięto regułę (wartość wróci do domyślnej przy następnym gtnh rebuild).'
+  ['file:']='plik:'
+  ['Usage: gtnh config [changes | capture [--all|file…] | diff F | edit F | set F K V | get F [K] | unset F K | list]']='Użycie: gtnh config [changes | capture [--all|plik…] | diff F | edit F | set F K V | get F [K] | unset F K | list]'
+  ['Usage: gtnh prop set <key> <value>']='Użycie: gtnh prop set <klucz> <wartość>'
+  ['Restart required (gtnh restart).']='Wymaga restartu (gtnh restart).'
+  ['Usage: gtnh prop [list | get K | set K V]']='Użycie: gtnh prop [list | get K | set K V]'
+  ['Selected: %s (JAVA_VERSION=%s, the pack supports up to %s)']='Wybrana: %s (JAVA_VERSION=%s, paczka wspiera do %s)'
+  ['Usage: gtnh java install <17|21|25|…>']='Użycie: gtnh java install <17|21|25|…>'
+  ['Usage: gtnh java use <version|auto>']='Użycie: gtnh java use <wersja|auto>'
+  ['The pack officially supports Java up to %s.']='Paczka oficjalnie wspiera Javę do %s.'
+  ['Using Java %s.']='Używam Javy %s.'
+  ['Takes effect after a restart (gtnh restart).']='Zadziała po restarcie (gtnh restart).'
+  ['Usage: gtnh java [show | update | install N | use N|auto]']='Użycie: gtnh java [show | update | install N | use N|auto]'
+  ['(@pack-jvm.args = the filtered java9args.txt from the pack)']='(@pack-jvm.args = przefiltrowany java9args.txt z paczki)'
+  ['Invalid key: %s']='Nieprawidłowy klucz: %s'
+  ['Usage: gtnh set <KEY> <value>   (e.g. gtnh set HEAP 10G)']='Użycie: gtnh set <KLUCZ> <wartość>   (np. gtnh set HEAP 10G)'
+  ['Unknown key. Available: %s']='Nieznany klucz. Dostępne: %s'
+  ['JVM changes take effect after a restart (gtnh restart).']='Zmiany JVM zadziałają po restarcie (gtnh restart).'
+  ["Usage: gtnh schedule %s <OnCalendar|off>   (e.g. '*-*-* 04:30' or 'daily')"]="Użycie: gtnh schedule %s <OnCalendar|off>   (np. '*-*-* 04:30' albo 'daily')"
+  ['Schedule %s disabled.']='Wyłączono harmonogram %s.'
+  ['Invalid OnCalendar format: %s']='Nieprawidłowy format OnCalendar: %s'
+  ['Schedule %s: %s (next: %s)']='Harmonogram %s: %s (następny: %s)'
+  ['Usage: gtnh schedule [show | backup <spec|off> | restart <spec|off>]']='Użycie: gtnh schedule [show | backup <spec|off> | restart <spec|off>]'
+  ['Web panel:']='Panel WWW:'
+  ['%s● running%s  %s']='%s● działa%s  %s'
+  ['%s○ disabled%s  (gtnh web enable)']='%s○ wyłączony%s  (gtnh web enable)'
+  ['Accounts:']='Konta:'
+  ['Initial login credentials: %s']='Pierwsze dane logowania: %s'
+  ['%s is missing (gtnh self-update).']='Brak %s (gtnh self-update).'
+  ['Installing %s…']='Instaluję %s…'
+  ['Login and password: %s']='Login i hasło: %s'
+  ['Web panel: %s']='Panel WWW: %s'
+  ['Web panel disabled.']='Panel WWW wyłączony.'
+  ['Usage: gtnh web user add LOGIN [--role viewer|operator|admin] [--password-stdin] | passwd LOGIN [--password-stdin] | role LOGIN ROLE | disable|enable|del LOGIN']='Użycie: gtnh web user add LOGIN [--role viewer|operator|admin] [--password-stdin] | passwd LOGIN [--password-stdin] | role LOGIN ROLA | disable|enable|del LOGIN'
+  ['Usage: gtnh web [show | enable | disable | users | user add|passwd|role|disable|enable|del …]']='Użycie: gtnh web [show | enable | disable | users | user add|passwd|role|disable|enable|del …]'
+  ['EULA accepted.']='EULA zaakceptowana.'
+  ['no eula.txt']='brak eula.txt'
+  ['Diagnostics:']='Diagnostyka:'
+  ['Java is missing (gtnh java update)']='Brak Javy (gtnh java update)'
+  ['Memory: heap %s MB / CT %s MB']='Pamięć: heap %s MB / CT %s MB'
+  ['Heap %s MB leaves too little RAM for the system (CT: %s MB). Add RAM to the container or lower HEAP.']='Heap %s MB zostawia za mało RAM dla systemu (CT: %s MB). Zwiększ RAM kontenera lub zmniejsz HEAP.'
+  ['GTNH recommends at least 6 GB of heap (you have %s MB).']='GTNH zaleca min. 6 GB heap (masz %s MB).'
+  ['CPU: %s cores']='CPU: liczba rdzeni %s'
+  ['CPU: %s cores — ≥4 recommended (GC + world threads).']='CPU: liczba rdzeni %s — zalecane ≥4 (GC + wątki światów).'
+  ['THP disabled on the host (%s)']='THP wyłączone na hoście (%s)'
+  ['Free space: %s MB']='Wolne miejsce: %s MB'
+  ['Low disk space: %s MB']='Mało miejsca: %s MB'
+  ['Swap used: %s MB']='Swap używany: %s MB'
+  ['Swap used: %s MB — the server may stutter.']='Swap używany: %s MB — serwer może się przycinać.'
+  ['EULA accepted']='EULA zaakceptowana'
+  ['EULA not accepted (gtnh eula accept)']='EULA niezaakceptowana (gtnh eula accept)'
+  ['Autostart enabled']='Autostart włączony'
+  ['Autostart disabled (systemctl enable gtnh)']='Autostart wyłączony (systemctl enable gtnh)'
+  ['gtnh backups (full, with configs) enabled']='Backupy gtnh (pełne, z configami) włączone'
+  ['World backups: ServerUtilities (full gtnh backups: gtnh schedule backup daily)']='Backupy świata: ServerUtilities (pełne backupy gtnh: gtnh schedule backup daily)'
+  ['No automatic backups (gtnh schedule backup daily)']='Brak automatycznych backupów (gtnh schedule backup daily)'
+  ['Remove %s (%s)?']='Usunąć %s (%s)?'
+  ['Cleaned up.']='Posprzątane.'
+  ['Collecting diagnostic data…']='Zbieram dane diagnostyczne…'
+  ['Diagnostic bundle: %s (%s)']='Paczka diagnostyczna: %s (%s)'
+  ['Passwords, tokens and RCON are masked, and so are IP addresses and UUIDs. Review the bundle before sharing it.']='Hasła, tokeny i RCON są zamaskowane, adresy IP i UUID także. Przejrzyj ją przed udostępnieniem.'
+  ['Passwords, tokens and RCON are masked. Review the bundle before sharing it.']='Hasła, tokeny i RCON są zamaskowane. Przejrzyj ją przed udostępnieniem.'
+  ['To also hide IP addresses and player UUIDs: gtnh support-bundle --anonymize']='Aby ukryć też adresy IP i UUID graczy: gtnh support-bundle --anonymize'
+  ['python3 is missing — web panel skipped.']='Brak python3 — panel WWW pominięty.'
+  ['Failed to download %s']='Nie udało się pobrać %s'
+  ['src/%s does not look like HTML']='src/%s nie wygląda na HTML'
+  ['src/%s has bash syntax errors']='src/%s ma błędy składni basha'
+  ['src/%s has Python syntax errors']='src/%s ma błędy składni Pythona'
+  ['No release public key (SIGN_PUBKEY in %s). Unsigned channel: gtnh self-update --channel main']='Brak klucza publicznego wydań (SIGN_PUBKEY w %s). Kanał bez podpisów: gtnh self-update --channel main'
+  ['Release repository unknown — set GTNH_REPO=owner/name in %s.']='Nie znam repozytorium wydań — ustaw GTNH_REPO=właściciel/nazwa w %s.'
+  ['minisign is missing (apt install minisign).']='Brak minisign (apt install minisign).'
+  ['Downloading gtnh release (%s)…']='Pobieram wydanie gtnh (%s)…'
+  ['Failed to download SHA256SUMS from %s']='Nie udało się pobrać SHA256SUMS z %s'
+  ['INVALID release SIGNATURE — nothing was installed. Please report this to the authors.']='NIEPRAWIDŁOWY PODPIS wydania — nic nie zainstalowano. Zgłoś to autorom.'
+  ['Release signature valid.']='Podpis wydania poprawny.'
+  ['SHA256SUMS does not cover %s — incomplete release.']='SHA256SUMS nie obejmuje pliku %s — wydanie niekompletne.'
+  ['Checksum mismatch — nothing was installed.']='Suma kontrolna się nie zgadza — nic nie zainstalowano.'
+  ['The release has syntax errors.']='Wydanie ma błędy składni.'
+  ['Could not detect the version in the release.']='Nie rozpoznano wersji w wydaniu.'
+  ['gtnh %s — up to date.']='gtnh %s — aktualne.'
+  ['Release %s is older than the installed %s — skipping (force: gtnh self-update --version %s --force).']='Wydanie %s jest starsze niż zainstalowane %s — pomijam (wymuś: gtnh self-update --version %s --force).'
+  ['Usage: gtnh self-update [--channel stable|main] [--version X.Y.Z] [--force]']='Użycie: gtnh self-update [--channel stable|main] [--version X.Y.Z] [--force]'
+  ['Set REPO_RAW in %s (repository URL).']='Ustaw REPO_RAW w %s (adres repozytorium).'
+  ['Channel main: code straight from the branch, WITHOUT signature verification.']='Kanał main: kod prosto z gałęzi, BEZ weryfikacji podpisu.'
+  ['The downloaded script has syntax errors — aborting.']='Pobrany skrypt ma błędy składni — przerywam.'
+  ['Failed to update the web panel — keeping the previous version.']='Nie udało się zaktualizować panelu WWW — zostaje poprzednia wersja.'
+  ['Unknown channel: %s (stable | main)']='Nieznany kanał: %s (stable | main)'
+  ['gtnh updated to %s (channel %s).']='gtnh zaktualizowany do %s (kanał %s).'
+  ['gtnh %s installed in %s.']='gtnh %s zainstalowany w %s.'
+  ['Failed to install sudo.']='Nie udało się zainstalować sudo.'
+  ['The sudoers rule for the panel failed validation — skipping.']='Reguła sudoers dla panelu nie przeszła walidacji — pomijam.'
+  ['Web panel downloaded.']='Panel WWW pobrany.'
+  ['[Enter] to return to the menu']='[Enter] aby wrócić do menu'
+  ['Mods — changes go to overlay and survive updates']='Mody — zmiany trafiają do overlay i przetrwają aktualizacje'
+  ['Active mods']='Lista aktywnych modów'
+  ['My extra mods']='Moje dodatkowe mody'
+  ['Disabled pack mods']='Wyłączone mody z paczki'
+  ['Add a mod (URL or path to a .jar)']='Dodaj mod (URL lub ścieżka do .jar)'
+  ['Disable a pack mod']='Wyłącz mod z paczki'
+  ['Re-enable']='Włącz z powrotem'
+  ['Remove my extra mod']='Usuń mój dodatkowy mod'
+  ['Apply changes (rebuild)']='Zastosuj zmiany (rebuild)'
+  ['URL or path to a .jar file:']='URL albo ścieżka do pliku .jar:'
+  ['Mod name/pattern (e.g. journeymap*):']='Nazwa/wzorzec moda (np. journeymap*):'
+  ['Pattern to enable:\n%s']='Wzorzec do włączenia:\n%s'
+  ['File in overlay/mods:\n%s']='Plik w overlay/mods:\n%s'
+  ['Mod configuration']='Konfiguracja modów'
+  ['Show changed configs']='Pokaż zmienione configi'
+  ['Save changes to overlay (survive updates)']='Zapisz zmiany do overlay (przetrwają aktualizację)'
+  ['Edit a config (in overlay)']='Edytuj config (w overlay)'
+  ['Set a single key']='Ustaw pojedynczy klucz'
+  ['My overrides']='Moje nadpisania'
+  ['File relative to config/ (e.g. GregTech/GregTech.cfg):']='Plik względem config/ (np. GregTech/GregTech.cfg):'
+  ['File (e.g. config/GregTech/GregTech.cfg):']='Plik (np. config/GregTech/GregTech.cfg):'
+  ['Key:']='Klucz:'
+  ['Value:']='Wartość:'
+  ['No backups.']='Brak backupów.'
+  ['Choose a backup to restore']='Wybierz backup do przywrócenia'
+  ['Schedule']='Harmonogram'
+  ['Show']='Pokaż'
+  ["Backup (e.g. '*-*-* 05:00' or off)"]="Backup (np. '*-*-* 05:00' lub off)"
+  ["Restart (e.g. '*-*-* 04:30' or off)"]="Restart (np. '*-*-* 04:30' lub off)"
+  ["When? systemd OnCalendar format, e.g. '*-*-* 04:30', 'daily', 'Mon *-*-* 03:00', or 'off'"]="Kiedy? Format systemd OnCalendar, np. '*-*-* 04:30', 'daily', 'Mon *-*-* 03:00', albo 'off'"
+  ['GTNH %s | server: %s']='GTNH %s | serwer: %s'
+  ['Start']='Uruchom'
+  ['Stop (warns players)']='Zatrzymaj (z ostrzeżeniem graczy)'
+  ['Restart (warns players)']='Restart (z ostrzeżeniem)'
+  ['Server console']='Konsola serwera'
+  ['Live logs']='Logi na żywo'
+  ['Check for updates']='Sprawdź aktualizacje'
+  ['Update GTNH']='Aktualizuj GTNH'
+  ['Back up now']='Backup teraz'
+  ['Restore a backup']='Przywróć backup'
+  ['Mods']='Mody'
+  ['Configuration']='Konfiguracja'
+  ['Java: update']='Java: aktualizuj'
+  ['Settings (gtnh.conf)']='Ustawienia (gtnh.conf)'
+  ['Web panel: address and password']='Panel WWW: adres i hasło'
+  ['Diagnostics']='Diagnostyka'
+  ['GC is used only with JVM_MODE=tuned (now: %s). Enable it: gtnh set JVM_MODE tuned']='GC działa tylko przy JVM_MODE=tuned (teraz: %s). Włącz: gtnh set JVM_MODE tuned'
+  ['Invalid value for %s: %s']='Nieprawidłowa wartość %s: %s'
+  ['Invalid value for %s: %s (allowed: %s)']='Nieprawidłowa wartość %s: %s (dozwolone: %s)'
+  ['auto or a Java version (17 or newer)']='auto lub wersja Javy (17 lub nowsza)'
+  ['at least 1G']='co najmniej 1G'
+  ['HEAP %s is more than this machine can give (RAM %s MB, leave at least 1 GB for the system).']='HEAP %s to więcej, niż ta maszyna może dać (RAM %s MB, zostaw co najmniej 1 GB dla systemu).'
+  ['auto or a size such as 10G or 10240M']='auto lub rozmiar, np. 10G albo 10240M'
+  ['seconds, 10 or more']='sekundy, 10 lub więcej'
+  ['a number, 0 or more']='liczba, 0 lub więcej'
+  ['a number, 1 or more']='liczba, 1 lub więcej'
+  ['seconds separated by spaces, e.g. "300 60 10"']='sekundy rozdzielone spacjami, np. "300 60 10"'
+  ['an absolute path or empty']='ścieżka bezwzględna albo pusto'
+  ['a number']='liczba'
+  ['Could not set %s.']='Nie udało się ustawić %s.'
+  ['Kept %s (remove it with: gtnh -y cleanup)']='Zostawiono %s (usuń: gtnh -y cleanup)'
+  ['Invalid backup tag: %s (lowercase letters and digits, starting with a letter)']='Nieprawidłowy tag backupu: %s (małe litery i cyfry, na początku litera)'
+  ['Not confirmed: %s — no terminal, add -y to confirm.']='Nie potwierdzono: %s — brak terminala, dodaj -y, aby potwierdzić.'
+  ['Unknown command: %s']='Nieznane polecenie: %s'
+  ['A pattern matches jar file names only, without a directory: %s']='Wzorzec dopasowuje tylko nazwy plików jar, bez katalogu: %s'
+  ['%s● crashed, restarting%s (restarts so far: %s; gtnh logs)']='%s● padł, restartuje się%s (restartów dotąd: %s; gtnh logs)'
+  ['%s is not in the pack (created by a mod or by you).']='%s nie ma w paczce (utworzył go mod albo Ty).'
+  ['No config baseline yet — copied the whole config/ as a precaution: %s']='Brak punktu odniesienia configów — na wszelki wypadek skopiowano cały config/: %s'
+  ['Usage: gtnh logs [-f | --file | -n LINES]']='Użycie: gtnh logs [-f | --file | -n LINIE]'
+)
+
+# Sourcing (unit tests) only defines the functions.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

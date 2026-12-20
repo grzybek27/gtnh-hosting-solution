@@ -1,0 +1,91 @@
+name: Canary
+
+# Weekly check of the external things the installer depends on. When one of
+# them changes shape (GTNH download page, Adoptium API, community-scripts
+# engine), this opens (or updates) an issue before users hit the breakage.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: GTNH downloads page lists a Java 17+ server pack
+        id: gtnh
+        run: |
+          set -euo pipefail
+          page=$(curl -fsSL --retry 3 https://www.gtnewhorizons.com/downloads/)
+          name=$(grep -oE 'GT_New_Horizons_[0-9][^_"/<> ]*_Server_Java_17[-_][0-9]+\.zip' <<<"$page" | sort -uV | tail -n1)
+          test -n "$name" || { echo "::error::no server pack link found on the downloads page"; exit 1; }
+          url="https://downloads.gtnewhorizons.com/ServerPacks/$name"
+          size=$(curl -fsSIL --retry 3 "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:" {n=$2} END {print n+0}')
+          echo "latest: $name ($size bytes)"
+          test "$size" -gt 100000000 || { echo "::error::$url is missing or too small ($size bytes)"; exit 1; }
+          echo "pack=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Adoptium API returns Temurin builds with checksums
+        run: |
+          set -euo pipefail
+          for v in 21 25; do
+            for arch in x64 aarch64; do
+              json=$(curl -fsSL --retry 3 "https://api.adoptium.net/v3/assets/latest/$v/hotspot?architecture=$arch&image_type=jre&os=linux&vendor=eclipse")
+              link=$(jq -r '.[0].binary.package.link // empty' <<<"$json")
+              sum=$(jq -r '.[0].binary.package.checksum // empty' <<<"$json")
+              rel=$(jq -r '.[0].release_name // empty' <<<"$json")
+              test -n "$link" -a -n "$sum" -a -n "$rel" || { echo "::error::Adoptium $v/$arch: unexpected response"; exit 1; }
+              echo "java $v $arch: $rel"
+            done
+          done
+
+      - name: community-scripts engine still provides what we call
+        run: |
+          set -uo pipefail
+          root=https://raw.githubusercontent.com/community-scripts/core/main
+          # ct/gtnh.sh: functions it calls after sourcing build.func
+          bash -c 'source <(curl -fsSL "$1/core/build.func") >/dev/null 2>&1
+                   missing=""
+                   for f in header_info variables color catch_errors start build_container description msg_info msg_ok msg_warn msg_error; do
+                     declare -F "$f" >/dev/null || missing+=" $f"
+                   done
+                   [ -z "$missing" ] || { echo "::error::build.func no longer defines:$missing"; exit 1; }
+                   echo "build.func ok"' _ "$root"
+          # install/gtnh-install.sh: functions from install.func + core.func
+          all=$(for f in lxc/install.func core/core.func core/error_handler.func; do curl -fsSL "$root/$f" || echo "::warning::cannot fetch $f" >&2; done)
+          missing=""
+          for f in setting_up_container network_check update_os motd_ssh customize cleanup_lxc verb_ip6 silent catch_errors msg_info msg_ok msg_warn; do
+            grep -qE "^(function[[:space:]]+)?$f[[:space:]]*\(\)" <<<"$all" || missing+=" $f"
+          done
+          [ -z "$missing" ] || { echo "::error::install-side functions missing:$missing"; exit 1; }
+          echo "install.func ok"
+
+      - name: Shim covers the same install functions
+        run: |
+          set -euo pipefail
+          for f in setting_up_container network_check update_os motd_ssh customize cleanup_lxc verb_ip6 silent catch_errors msg_info msg_ok msg_warn msg_error color; do
+            grep -qE "^$f\(\)" misc/install-shim.func || { echo "::error::misc/install-shim.func lacks $f"; exit 1; }
+          done
+
+      - name: Report
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Canary: an external dependency changed"
+          n=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --title "$title" --body "The weekly canary failed: $RUN_URL
+
+          Check which step failed: the GTNH downloads page, the Adoptium API or the community-scripts engine may have changed. The installer or \`gtnh update\` may be broken for new users."
+          fi

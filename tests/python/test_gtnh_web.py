@@ -1,0 +1,734 @@
+"""Testy panelu gtnh-web (tylko stdlib: python -m unittest discover -s tests/python -v).
+
+Moduł src/gtnh-web nie ma rozszerzenia .py, więc ładujemy go przez SourceFileLoader.
+Wszystkie ścieżki (gtnh.conf, konta, GTNH_HOME) wskazują na katalog tymczasowy,
+ustawiany w zmiennych środowiskowych PRZED importem.
+"""
+import hashlib
+import http.client
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from unittest import mock
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TMP = tempfile.mkdtemp(prefix="gtnh-web-test-")
+HOME = os.path.join(TMP, "gtnh")
+for d in ("server/config", "overlay/config", "state", "releases", "backups", "bin"):
+    os.makedirs(os.path.join(HOME, d), exist_ok=True)
+with open(os.path.join(TMP, "gtnh.conf"), "w", encoding="utf-8") as f:
+    f.write(f'GTNH_HOME="{HOME}"\nWEB_PORT=0\nWEB_BIND=127.0.0.1\n')
+os.environ.update(
+    GTNH_CONF=os.path.join(TMP, "gtnh.conf"),
+    GTNH_WEB_USERS=os.path.join(TMP, "web", "users.json"),
+    GTNH_WEB_PASSWD=os.path.join(TMP, "web.passwd"),
+    GTNH_WEB_CREDS=os.path.join(TMP, "gtnh-web.creds"),
+    GTNH_BIN="/opt/gtnh/bin/gtnh",
+    GTNH_PRIV="/opt/gtnh/bin/gtnh-priv",
+    GTNH_WEB_HTML=os.path.join(REPO, "src", "gtnh-web.html"),
+)
+
+_loader = SourceFileLoader("gtnh_web", os.path.join(REPO, "src", "gtnh-web"))
+web = module_from_spec(spec_from_loader("gtnh_web", _loader))
+_loader.exec_module(web)
+
+# PBKDF2 z 600k iteracji jest celowo wolny; w testach (poza jednym) liczymy szybciej.
+_real_hash = web.hash_pw
+web.hash_pw = lambda pw, iters=1000: _real_hash(pw, iters)
+web.print = lambda *a, **k: None  # linie audytu (journal) nie zaśmiecają wyniku testów
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+def reset_auth():
+    web.SESSIONS.clear()
+    web.FAILS.clear()
+    web.AUDIT.clear()
+    try:
+        os.remove(web.USERS_FILE)
+    except OSError:
+        pass
+    web._USERS_CACHE.update(mtime=None, data={})
+
+
+def make_users(**roles):
+    users = {}
+    for login, role in roles.items():
+        web.user_add(users, login, role, f"{login}-password-123")
+    web.save_users(users)
+    return users
+
+
+# ------------------------------------------------------------------ hasła ---
+class PasswordTests(unittest.TestCase):
+    def test_real_hash_format_and_iterations(self):
+        h = _real_hash("correct horse battery")
+        algo, iters, salt, dk = h.split("$")
+        self.assertEqual(algo, "pbkdf2_sha256")
+        self.assertGreaterEqual(int(iters), 600000)
+        import base64
+        self.assertEqual(len(base64.b64decode(salt)), 16)
+        self.assertTrue(web.verify_pw("correct horse battery", h))
+        self.assertFalse(web.verify_pw("correct horse batterY", h))
+
+    def test_salt_is_random(self):
+        self.assertNotEqual(web.hash_pw("same-password"), web.hash_pw("same-password"))
+
+    def test_malformed_hash_is_rejected(self):
+        for bad in ("", "plaintext", "md5$1$x$y", "pbkdf2_sha256$x$y$z", "pbkdf2_sha256$1000$!!$!!"):
+            self.assertFalse(web.verify_pw("x", bad), bad)
+
+    def test_password_rules(self):
+        web.check_password_rules("a" * 10)
+        for bad in ("short", "a" * 9, "a" * 257, "line\nbreak-long-enough"):
+            with self.assertRaises(web.ApiError):
+                web.check_password_rules(bad)
+
+    def test_login_names(self):
+        for ok in ("admin", "ola", "kuba_2", "a.b-c", "x" + "y" * 31):
+            self.assertRegex(ok, web.LOGIN_RE)
+        for bad in ("A", "1abc", "a", "Admin", "with space", "x" * 33, "ąę", "a/b", "../x", ""):
+            self.assertIsNone(web.LOGIN_RE.match(bad), bad)
+
+    def test_no_plaintext_on_disk(self):
+        reset_auth()
+        make_users(admin="admin")
+        raw = read_text(web.USERS_FILE)
+        self.assertNotIn("admin-password-123", raw)
+        if os.name == "posix":
+            self.assertEqual(os.stat(web.USERS_FILE).st_mode & 0o777, 0o600)
+
+
+# ------------------------------------------------------------------ konta ---
+class UserManagementTests(unittest.TestCase):
+    def setUp(self):
+        reset_auth()
+
+    def test_add_validation(self):
+        users = {}
+        web.user_add(users, "ola", "viewer", "ola-password-1")
+        with self.assertRaises(web.ApiError):
+            web.user_add(users, "ola", "viewer", "ola-password-1")  # duplikat
+        with self.assertRaises(web.ApiError):
+            web.user_add(users, "Bad Name", "viewer", "ola-password-1")
+        with self.assertRaises(web.ApiError):
+            web.user_add(users, "kuba", "root", "ola-password-1")
+        with self.assertRaises(web.ApiError):
+            web.user_add(users, "kuba", "viewer", "short")
+
+    def test_last_admin_is_protected(self):
+        users = make_users(admin="admin", ola="viewer")
+        with self.assertRaises(web.ApiError):
+            web.user_update(users, "admin", role="operator")
+        with self.assertRaises(web.ApiError):
+            web.user_update(users, "admin", disabled=True)
+        with self.assertRaises(web.ApiError):
+            web.user_delete(users, "admin")
+        # z drugim adminem już można
+        web.user_update(users, "ola", role="admin")
+        web.user_update(users, "admin", role="viewer")
+        self.assertEqual(users["admin"]["role"], "viewer")
+
+    def test_disabled_admin_does_not_count(self):
+        users = make_users(admin="admin", bob="admin")
+        web.user_update(users, "bob", disabled=True)
+        with self.assertRaises(web.ApiError):
+            web.user_delete(users, "admin")
+
+
+# ----------------------------------------------------------------- sesje ---
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        reset_auth()
+        self.users = make_users(admin="admin", ola="viewer")
+
+    def login(self, who):
+        return web.new_session(who, web.load_users()[who]["pw_changed"])
+
+    def test_valid_session(self):
+        tok = self.login("ola")
+        self.assertEqual(web.session_user(tok), ("ola", "viewer"))
+        self.assertIsNone(web.session_user("nope"))
+        self.assertIsNone(web.session_user(None))
+
+    def test_expired_session(self):
+        tok = self.login("ola")
+        web.SESSIONS[tok]["exp"] = time.time() - 1
+        self.assertIsNone(web.session_user(tok))
+
+    def _change(self, **kw):
+        users = web.load_users()
+        web.user_update(users, "ola", **kw)
+        web.save_users(users)
+
+    def test_password_change_invalidates(self):
+        tok = self.login("ola")
+        self._change(pw="new-password-456")
+        self.assertIsNone(web.session_user(tok))
+
+    def test_disable_invalidates(self):
+        tok = self.login("ola")
+        self._change(disabled=True)
+        self.assertIsNone(web.session_user(tok))
+
+    def test_role_change_invalidates(self):
+        tok = self.login("ola")
+        self._change(role="operator")
+        self.assertIsNone(web.session_user(tok))
+
+    def test_delete_invalidates(self):
+        tok = self.login("ola")
+        users = web.load_users()
+        web.user_delete(users, "ola")
+        web.save_users(users)
+        self.assertIsNone(web.session_user(tok))
+
+    def test_change_from_cli_is_seen(self):
+        """Zmiana pliku poza procesem (gtnh web user …) bez wywołania drop_sessions."""
+        tok = self.login("ola")
+        data = json.loads(read_text(web.USERS_FILE))
+        data["users"]["ola"]["disabled"] = True
+        with open(web.USERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        st = os.stat(web.USERS_FILE)
+        os.utime(web.USERS_FILE, (st.st_atime, st.st_mtime + 5))
+        self.assertIsNone(web.session_user(tok))
+
+
+# ------------------------------------------------------------- rate limit ---
+class RateLimitTests(unittest.TestCase):
+    def setUp(self):
+        reset_auth()
+
+    def test_blocks_after_limit(self):
+        for _ in range(4):
+            web.note_fail("user:ola", 5)
+            self.assertEqual(web.throttled("user:ola"), 0)
+        web.note_fail("user:ola", 5)
+        self.assertGreater(web.throttled("user:ola"), 0)
+
+    def test_backoff_grows_and_is_capped(self):
+        waits = []
+        for _ in range(12):
+            web.note_fail("ip:1.2.3.4", 5)
+            waits.append(web.throttled("ip:1.2.3.4"))
+        blocked = [w for w in waits if w > 0]
+        self.assertTrue(all(b >= a - 1 for a, b in zip(blocked, blocked[1:])))
+        self.assertLessEqual(max(waits), 900 + 1)
+
+    def test_keys_are_independent(self):
+        for _ in range(6):
+            web.note_fail("user:ola", 5)
+        self.assertEqual(web.throttled("user:kuba"), 0)
+
+
+# ---------------------------------------------------------- macierz ról ---
+# Każdy endpoint MUSI tu być. Nowy route bez wpisu = czerwony test.
+EXPECTED_ROLE = {
+    "api_get_me": "viewer", "api_post_logout": "viewer", "api_post_account_password": "viewer",
+    "api_get_status": "viewer", "api_get_metrics": "viewer", "api_get_logs": "viewer", "api_get_logfile": "viewer",
+    "api_get_job": "viewer", "api_get_players": "viewer", "api_get_schedule": "viewer", "api_get_backups": "viewer",
+    "api_get_mods": "viewer", "api_get_subackups": "viewer",
+    "api_post_cmd": "operator", "api_post_players": "operator", "api_post_action": "operator",
+    "api_get_users": "admin", "api_post_users": "admin", "api_get_audit": "admin",
+    "api_get_props": "admin", "api_post_props": "admin", "api_post_rcon_setup": "admin",
+    "api_get_gtnhconf": "admin", "api_post_gtnhconf": "admin", "api_post_jvm_custom": "admin",
+    "api_post_schedule": "admin",
+    "api_get_backups_download": "admin", "api_post_backups_delete": "admin",
+    "api_post_mods": "admin", "api_put_mods_upload": "admin",
+    "api_get_files": "admin", "api_get_files_read": "admin", "api_get_files_download": "admin",
+    "api_post_files_write": "admin", "api_post_files_mkdir": "admin", "api_post_files_rename": "admin",
+    "api_post_files_delete": "admin", "api_put_files_upload": "admin",
+    "api_get_configs": "admin", "api_get_configs_search": "admin", "api_post_configs": "admin",
+    "api_post_subackups_config": "admin", "api_get_subackups_download": "admin", "api_post_subackups_delete": "admin",
+    "api_get_prism": "viewer", "api_get_prism_download": "viewer",
+    "api_post_prism": "admin", "api_put_prism_upload": "admin",
+}
+
+
+def required_role(name):
+    method = name.split("_")[1]
+    return web.PERMS.get(name, "viewer" if method == "get" else "admin")
+
+
+class RoleMatrixTests(unittest.TestCase):
+    def test_every_route_has_expected_role(self):
+        routes = {n for n in dir(web.Handler) if n.startswith("api_")}
+        self.assertEqual(routes - set(EXPECTED_ROLE), set(), "nowy endpoint bez wpisu w EXPECTED_ROLE")
+        self.assertEqual(set(EXPECTED_ROLE) - routes, set(), "EXPECTED_ROLE ma nieistniejący endpoint")
+        for name in sorted(routes):
+            self.assertEqual(required_role(name), EXPECTED_ROLE[name], name)
+
+    def test_perms_only_reference_existing_routes(self):
+        for name in web.PERMS:
+            self.assertTrue(hasattr(web.Handler, name), name)
+            self.assertIn(web.PERMS[name], web.ROLES)
+
+    def test_operator_actions(self):
+        self.assertTrue(web.OPERATOR_ACTIONS <= set(web.ACTIONS))
+        for dangerous in ("update", "rebuild", "restore", "su-restore", "cleanup", "self-update", "java-update", "gtnh-backup"):
+            self.assertNotIn(dangerous, web.OPERATOR_ACTIONS)
+
+
+# ------------------------------------------------------- reverse proxy IP ---
+class FakeHandler(web.Handler):
+    def __init__(self, peer, headers):  # bez gniazda
+        self.client_address = (peer, 12345)
+        self.headers = headers
+
+
+class ProxyTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = dict(web.CONF)
+
+    def tearDown(self):
+        web.CONF.clear()
+        web.CONF.update(self.saved)
+
+    def ip(self, peer, xff=None, proto=None):
+        h = {}
+        if xff is not None:
+            h["X-Forwarded-For"] = xff
+        if proto is not None:
+            h["X-Forwarded-Proto"] = proto
+        return FakeHandler(peer, h)
+
+    def test_untrusted_by_default(self):
+        web.CONF.update(WEB_TRUST_PROXY="no", WEB_PROXY_FROM="10.0.0.2")
+        self.assertEqual(self.ip("10.0.0.2", "6.6.6.6").ip(), "10.0.0.2")
+
+    def test_trusted_proxy(self):
+        web.CONF.update(WEB_TRUST_PROXY="yes", WEB_PROXY_FROM="10.0.0.2")
+        self.assertEqual(self.ip("10.0.0.2", "203.0.113.7").ip(), "203.0.113.7")
+        # klient podrabia XFF: liczy się ostatni adres przed naszym proxy
+        self.assertEqual(self.ip("10.0.0.2", "1.1.1.1, 203.0.113.7").ip(), "203.0.113.7")
+
+    def test_spoof_from_outside_proxy_is_ignored(self):
+        web.CONF.update(WEB_TRUST_PROXY="yes", WEB_PROXY_FROM="10.0.0.2")
+        self.assertEqual(self.ip("192.168.1.50", "1.1.1.1").ip(), "192.168.1.50")
+
+    def test_empty_proxy_list_trusts_nobody(self):
+        web.CONF.update(WEB_TRUST_PROXY="yes", WEB_PROXY_FROM="")
+        self.assertEqual(self.ip("10.0.0.2", "1.1.1.1").ip(), "10.0.0.2")
+
+    def test_secure_cookie_only_behind_trusted_https_proxy(self):
+        web.CONF.update(WEB_TRUST_PROXY="yes", WEB_PROXY_FROM="10.0.0.2")
+        self.assertIn("Secure", self.ip("10.0.0.2", "1.1.1.1", "https")._cookie("t", 10))
+        self.assertNotIn("Secure", self.ip("10.0.0.2", "1.1.1.1", "http")._cookie("t", 10))
+        self.assertNotIn("Secure", self.ip("192.168.1.50", None, "https")._cookie("t", 10))
+        c = self.ip("10.0.0.2")._cookie("t", 10)
+        self.assertIn("HttpOnly", c)
+        self.assertIn("SameSite=Strict", c)
+
+
+# ------------------------------------------------------- regexy = gtnh-priv ---
+class RegexTests(unittest.TestCase):
+    def test_jar_name(self):
+        for ok in ("journeymap-1.7.10-5.2.33-unlimited.jar", "Mod (fix)+1.jar", "a.jar", "X_y.z-1.jar"):
+            self.assertRegex(ok, web.JAR_NAME)
+        for bad in ("../x.jar", "x.zip", ".hidden.jar", "-x.jar", "mod[1].jar", "zażółć.jar", "a/b.jar",
+                    "a\nb.jar", "x" * 129 + ".jar", "ｍod.jar"):
+            self.assertIsNone(web.JAR_NAME.match(bad), bad)
+
+    def test_version(self):
+        for ok in ("2.9.2", "2.8.0-beta-2", "2.9.0-RC1", "1.2.3.4"):
+            self.assertRegex(ok, web.VERSION_RE)
+        for bad in ("2", "latest", "2.9.2;rm", "../2.9", "2.9.2 ", "2.9.2-", "v2.9.2"):
+            self.assertIsNone(web.VERSION_RE.match(bad), bad)
+
+    def test_backup_name(self):
+        self.assertRegex("gtnh-20261220-120000-2.9.2-manual.tar.zst", web.BACKUP_NAME)
+        for bad in ("../gtnh-x.tar.zst", "gtnh-x.tar.gz", "x/gtnh-a.tar.zst"):
+            self.assertIsNone(web.BACKUP_NAME.match(bad), bad)
+
+
+# -------------------------------------------------------- server.properties ---
+class PropsTests(unittest.TestCase):
+    def setUp(self):
+        with open(web.props_path(), "w", encoding="utf-8") as f:
+            f.write("#Minecraft server properties\nmotd=GT\\:New Horizons\nwhite-list=true\n")
+
+    def test_roundtrip_escapes(self):
+        self.assertEqual(dict(web.props_list())["motd"], "GT:New Horizons")
+        web.props_save({"motd": "Zażółć: a=b #1"})
+        self.assertEqual(dict(web.props_list())["motd"], "Zażółć: a=b #1")
+
+    def test_newline_cannot_inject_a_key(self):
+        web.props_save({"motd": "hi\nenable-rcon=true\r\nop-permission-level=4"})
+        props = dict(web.props_list())
+        self.assertNotIn("enable-rcon", props)
+        self.assertNotIn("op-permission-level", props)
+        self.assertEqual(props["motd"], "hi\nenable-rcon=true\r\nop-permission-level=4")
+        self.assertEqual(len(read_text(web.props_path()).splitlines()), 3)
+
+
+# ------------------------------------------------------------ ścieżki plików ---
+class PathTests(unittest.TestCase):
+    def test_only_server_and_overlay(self):
+        self.assertEqual(web.safe_path("server/config"), os.path.realpath(os.path.join(HOME, "server", "config")))
+        self.assertEqual(web.safe_path(""), web.ROOT)
+        for bad in ("state", "releases/2.9.2", "backups", "../", "server/../state", "/etc/passwd",
+                    "server/../../", "serverx", "overlayx/a"):
+            with self.assertRaises(PermissionError, msg=bad):
+                web.safe_path(bad)
+
+    def test_root_listing_shows_only_tops(self):
+        names = {e["name"] for e in web.list_dir("")["entries"]}
+        self.assertEqual(names, set(web.FILE_TOPS))
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "symlinki")
+    def test_symlink_escape(self):
+        link = os.path.join(HOME, "server", "evil")
+        if not os.path.islink(link):
+            os.symlink(TMP, link)
+        with self.assertRaises(PermissionError):
+            web.safe_path("server/evil/gtnh.conf")
+        inner = os.path.join(HOME, "server", "toconf")
+        if not os.path.islink(inner):
+            os.symlink(os.path.join(HOME, "state"), inner)
+        with self.assertRaises(PermissionError):
+            web.safe_path("server/toconf")
+
+    def test_protected(self):
+        self.assertTrue(web.protected(web.ROOT))
+        self.assertTrue(web.protected(web.safe_path("server")))
+        self.assertFalse(web.protected(web.safe_path("server/config")))
+
+
+# ------------------------------------------------------ gtnh / gtnh-priv ---
+class PrivTests(unittest.TestCase):
+    def test_root_calls_gtnh_directly(self):
+        with mock.patch.object(web.os, "geteuid", create=True, return_value=0):
+            self.assertEqual(web.gtnh_argv("start"), [web.GTNH, "start"])
+
+    def test_non_root_uses_sudo_bridge(self):
+        with mock.patch.object(web.os, "geteuid", create=True, return_value=999):
+            self.assertEqual(web.gtnh_argv("-y", "rebuild"), ["sudo", "-n", web.GTNH_PRIV, "-y", "rebuild"])
+
+    def test_refused_maps_to_friendly_error(self):
+        with mock.patch.object(web, "run", return_value=(64, "gtnh-priv: refused: mods add /tmp/x.jar\n")):
+            self.assertEqual(web.gtnh("mods", "add", "/tmp/x.jar"), (64, "akcja niedozwolona"))
+        with mock.patch.object(web, "run", return_value=(1, "✘ błąd\n")):
+            self.assertEqual(web.gtnh("check"), (1, "✘ błąd\n"))
+
+
+# -------------------------------------------------------------- end-to-end ---
+class EndToEndTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        cls.srv.daemon_threads = True
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        reset_auth()
+        make_users(admin="admin", kuba="operator", ola="viewer")
+
+    def req(self, method, path, body=None, cookie=None, xgtnh=True):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {}
+        if xgtnh:
+            h["X-GTNH"] = "1"
+        if cookie:
+            h["Cookie"] = cookie
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        try:
+            payload = json.loads(raw or b"{}")
+        except ValueError:
+            payload = raw
+        return r.status, payload, r.getheader("Set-Cookie")
+
+    def login(self, user):
+        st, body, sc = self.req("POST", "/api/login", {"username": user, "password": f"{user}-password-123"})
+        self.assertEqual(st, 200, body)
+        return sc.split(";")[0]
+
+    def test_login_me_logout(self):
+        ck = self.login("ola")
+        st, body, _ = self.req("GET", "/api/me", cookie=ck)
+        self.assertEqual((st, body["user"], body["role"]), (200, "ola", "viewer"))
+        self.assertEqual(self.req("POST", "/api/logout", {}, cookie=ck)[0], 200)
+        self.assertEqual(self.req("GET", "/api/me", cookie=ck)[0], 401)
+
+    def test_unauthenticated(self):
+        self.assertEqual(self.req("GET", "/api/me")[0], 401)
+        self.assertEqual(self.req("GET", "/api/me", cookie="gtnh_session=forged")[0], 401)
+
+    def test_csrf_header_required(self):
+        st, body, _ = self.req("POST", "/api/login", {"username": "ola", "password": "ola-password-123"}, xgtnh=False)
+        self.assertEqual(st, 403)
+
+    def test_same_error_for_unknown_user_and_bad_password(self):
+        a = self.req("POST", "/api/login", {"username": "nobody", "password": "whatever-123"})
+        b = self.req("POST", "/api/login", {"username": "ola", "password": "wrong-password"})
+        self.assertEqual((a[0], a[1]), (b[0], b[1]))
+        self.assertEqual(a[0], 401)
+
+    def test_rate_limit_over_http(self):
+        codes = [self.req("POST", "/api/login", {"username": "kuba", "password": "bad"})[0] for _ in range(6)]
+        self.assertEqual(codes[-1], 429)
+        # poprawne hasło też jest blokowane, dopóki trwa blokada
+        self.assertEqual(self.req("POST", "/api/login", {"username": "kuba", "password": "kuba-password-123"})[0], 429)
+
+    def test_role_enforcement(self):
+        viewer, op, admin = self.login("ola"), self.login("kuba"), self.login("admin")
+        self.assertEqual(self.req("GET", "/api/users", cookie=viewer)[0], 403)
+        self.assertEqual(self.req("GET", "/api/users", cookie=op)[0], 403)
+        self.assertEqual(self.req("GET", "/api/users", cookie=admin)[0], 200)
+        self.assertEqual(self.req("GET", "/api/files", cookie=op)[0], 403)
+        self.assertEqual(self.req("GET", "/api/files", cookie=admin)[0], 200)
+        self.assertEqual(self.req("POST", "/api/cmd", {"command": "list"}, cookie=viewer)[0], 403)
+        # operator nie może akcji admina; walidacja przed uruchomieniem czegokolwiek
+        self.assertEqual(self.req("POST", "/api/action", {"action": "rebuild"}, cookie=op)[0], 403)
+        self.assertEqual(self.req("POST", "/api/props", {"set": {"motd": "x"}}, cookie=op)[0], 403)
+
+    def test_denied_attempts_are_audited(self):
+        viewer = self.login("ola")
+        self.req("POST", "/api/props", {"set": {"motd": "x"}}, cookie=viewer)
+        for _ in range(50):  # wpis audytu powstaje tuż po wysłaniu odpowiedzi
+            entry = next((a for a in web.AUDIT if a["action"] == "props"), None)
+            if entry:
+                break
+            time.sleep(0.02)
+        self.assertEqual((entry["user"], entry["ok"]), ("ola", False))
+
+    def test_user_admin_via_api(self):
+        admin = self.login("admin")
+        st, body, _ = self.req("POST", "/api/users", {"op": "add", "user": "nowy", "role": "operator"}, cookie=admin)
+        self.assertEqual(st, 200, body)
+        self.assertGreaterEqual(len(body["password"]), 10)
+        self.assertNotIn(body["password"], json.dumps(list(web.AUDIT)))
+        st, body, _ = self.req("POST", "/api/users", {"op": "delete", "user": "admin"}, cookie=admin)
+        self.assertEqual(st, 400)  # nie można usunąć siebie
+        ola = self.login("ola")
+        self.req("POST", "/api/users", {"op": "reset", "user": "ola"}, cookie=admin)
+        self.assertEqual(self.req("GET", "/api/me", cookie=ola)[0], 401)
+
+    def test_own_password_change(self):
+        ck = self.login("kuba")
+        st, _, _ = self.req("POST", "/api/account/password", {"old_password": "bad", "password": "new-password-789"}, cookie=ck)
+        self.assertEqual(st, 400)
+        st, _, sc = self.req("POST", "/api/account/password",
+                             {"old_password": "kuba-password-123", "password": "new-password-789"}, cookie=ck)
+        self.assertEqual(st, 200)
+        self.assertEqual(self.req("GET", "/api/me", cookie=ck)[0], 401)  # stara sesja wygasła
+        self.assertEqual(self.req("GET", "/api/me", cookie=sc.split(";")[0])[0], 200)  # nowa działa
+
+    def test_security_headers(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("GET", "/")
+        r = c.getresponse()
+        r.read()
+        self.assertEqual(r.getheader("X-Frame-Options"), "DENY")
+        self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertIn("default-src 'self'", r.getheader("Content-Security-Policy") or "")
+        c.close()
+
+
+# ------------------------------------------------------- instancja Prism ---
+def make_client_zip(path, ver):
+    import zipfile
+    top = f"GT New Horizons {ver}"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(f"{top}/instance.cfg", "InstanceType=OneSix\nname=GTNH x\nOverrideMemory=false\niconKey=gtnh_icon\n")
+        z.writestr(f"{top}/mmc-pack.json", '{"components": []}')
+        z.writestr(f"{top}/patches/org.lwjgl3.json", "{}")
+        z.writestr(f"{top}/.minecraft/mods/journeymap-1.7.10-5.2.10-fairplay.jar", b"JM-FAIR")
+        z.writestr(f"{top}/.minecraft/mods/gregtech-5.09.51.jar", b"GT")
+        z.writestr(f"{top}/.minecraft/config/GregTech/GregTech.cfg", "a=1\n")
+        z.writestr(f"{top}/.minecraft/config/with space.cfg", "b=2\n")
+
+
+class PrismTests(unittest.TestCase):
+    VER = "9.9.9"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        cls.srv.daemon_threads = True
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        reset_auth()
+        web.PRISM_RATE.clear()
+        for z in web._PRISM_ZIP.values():
+            z.close()
+        web._PRISM_ZIP.clear()
+        for d in ("state/prism", "overlay/client", "overlay/mods"):
+            shutil.rmtree(os.path.join(HOME, d), ignore_errors=True)
+        os.makedirs(os.path.join(HOME, "state/prism/cache"))
+        os.makedirs(os.path.join(HOME, "overlay/client/mods"))
+        os.makedirs(os.path.join(HOME, "overlay/mods"))
+        with open(os.path.join(HOME, "state/version"), "w") as f:
+            f.write(self.VER)
+        make_client_zip(os.path.join(HOME, f"state/prism/cache/GT_New_Horizons_{self.VER}_Java_17-26.zip"), self.VER)
+        with open(os.path.join(HOME, "state/prism/cache", web.PACKWIZ_JAR), "wb") as f:
+            f.write(b"PACKWIZ")
+        for rel, data in (("overlay/client/mods/journeymap-1.7.10-5.2.33-unlimited.jar", b"JM-UNL"),
+                          ("overlay/mods/serveronly-1.0.jar", b"SRV"),
+                          ("overlay/client/mods/zoom-2.0.jar", b"ZOOM")):
+            with open(os.path.join(HOME, rel), "wb") as f:
+                f.write(data)
+        web.prism_save(dict(web.PRISM_DEFAULTS, base_url="http://mc.example:8080",
+                            server_addr="mc.example:25588", name="Test Pack"))
+        self.log = []
+        web.prism_build(self.log.append)
+        self.meta = web.prism_meta()
+        self.tok = web.prism_settings()["token"]
+
+    def get(self, path):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("GET", path)
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return r.status, body
+
+    def test_mod_key(self):
+        self.assertEqual(web.mod_key("mods/journeymap-1.7.10-5.2.33-unlimited.jar"), "journeymap")
+        self.assertEqual(web.mod_key("GT5-Unofficial-5.09.51.400.jar"), "gt5-unofficial")
+        self.assertEqual(web.mod_key("mods/1.7.10/Baubles-1.0.1.10.jar"), "baubles")
+
+    def test_index_contents(self):
+        m = self.meta["map"]
+        self.assertIn("mods/journeymap-1.7.10-5.2.33-unlimited.jar", m)       # dodatek klienta
+        self.assertNotIn("mods/journeymap-1.7.10-5.2.10-fairplay.jar", m)     # podmieniony z paczki
+        self.assertNotIn("mods/serveronly-1.0.jar", m)                        # mody serwera nigdy do klienta
+        self.assertIn("mods/zoom-2.0.jar", m)                                 # tylko klient
+        self.assertIn("config/with space.cfg", m)
+        self.assertEqual(self.meta["replaced"], [["journeymap-1.7.10-5.2.10-fairplay.jar",
+                                                  "journeymap-1.7.10-5.2.33-unlimited.jar"]])
+        idx = read_text(web.prism_path("out", "index.toml"))
+        self.assertIn('file = "servers.dat"\nhash = ', idx)
+        self.assertRegex(idx, r'file = "servers.dat"\nhash = "[0-9a-f]{64}"\npreserve = true')
+        pack = read_text(web.prism_path("out", "pack.toml"))
+        self.assertIn(hashlib.sha256(idx.encode()).hexdigest(), pack)
+        self.assertIn('forge = "10.13.4.1614"', pack)
+
+    def test_client_files_never_on_server(self):
+        self.assertFalse(os.path.exists(os.path.join(HOME, "server", "mods", "zoom-2.0.jar")))
+
+    def test_bootstrap_zip(self):
+        import zipfile
+        with zipfile.ZipFile(web.prism_path("out", self.meta["file"])) as z:
+            names = z.namelist()
+            cfg = z.read("Test Pack/instance.cfg").decode()
+        self.assertIn("Test Pack/.minecraft/packwiz-installer-bootstrap.jar", names)
+        self.assertIn("Test Pack/mmc-pack.json", names)
+        self.assertFalse(any("/mods/" in n for n in names))
+        self.assertIn(f'PreLaunchCommand="$INST_JAVA" -jar packwiz-installer-bootstrap.jar '
+                      f'http://mc.example:8080/prism/{self.tok}/pack.toml', cfg)
+        self.assertIn("name=Test Pack", cfg)
+        self.assertIn("MaxMemAlloc=8192", cfg)
+
+    def test_servers_dat(self):
+        d = web.servers_dat("Serwer", "mc.example:25588")
+        self.assertTrue(d.startswith(b"\x0a\x00\x00\x09\x00\x07servers\x0a\x00\x00\x00\x01"))
+        self.assertIn(b"\x00\x10mc.example:25588", d)
+        self.assertTrue(d.endswith(b"\x00\x00"))
+
+    def test_public_endpoints(self):
+        self.assertEqual(self.get(f"/prism/{'x' * len(self.tok)}/pack.toml")[0], 404)
+        st, body = self.get(f"/prism/{self.tok}/pack.toml")
+        self.assertEqual(st, 200)
+        self.assertIn(b"packwiz:1.1.0", body)
+        idx = read_text(web.prism_path("out", "index.toml"))
+        for rel, data in (("mods/gregtech-5.09.51.jar", b"GT"), ("config/with%20space.cfg", b"b=2\n"),
+                          ("mods/zoom-2.0.jar", b"ZOOM")):
+            st, body = self.get(f"/prism/{self.tok}/{rel}")
+            self.assertEqual((st, body), (200, data), rel)
+            self.assertIn(hashlib.sha256(data).hexdigest(), idx)
+        self.assertEqual(self.get(f"/prism/{self.tok}/../../users.json")[0], 404)
+        self.assertEqual(self.get(f"/prism/{self.tok}/{self.meta['file']}")[0], 200)
+
+    def test_bad_token_throttled(self):
+        for _ in range(10):
+            self.get("/prism/nope/pack.toml")
+        self.assertEqual(self.get(f"/prism/{self.tok}/pack.toml")[0], 429)
+
+    def test_stale_and_reimport(self):
+        self.assertFalse(web.prism_status(True)["stale"])
+        with open(os.path.join(HOME, "overlay/client/mods/extra-1.0.jar"), "wb") as f:
+            f.write(b"E")
+        self.assertTrue(web.prism_status(True)["stale"])
+        first = self.meta["boot_changed"]
+        web.prism_build(self.log.append)
+        self.assertEqual(web.prism_meta()["boot_changed"], first)  # same instancja startowa: bez reimportu
+        s = web.prism_settings()
+        s["mem_max"] = 10240
+        web.prism_save(s)
+        time.sleep(1.1)
+        web.prism_build(self.log.append)
+        self.assertGreater(web.prism_meta()["boot_changed"], first)
+
+    def test_public_mode(self):
+        self.assertEqual(self.get("/client/info")[0], 404)          # domyślnie wyłączone
+        self.assertEqual(self.get("/client/pack.toml")[0], 404)
+        s = web.prism_settings()
+        s["public"] = True
+        web.prism_save(s)
+        web.prism_build(self.log.append)
+        st, body = self.get("/client/info")
+        self.assertEqual(st, 200)
+        info = json.loads(body)
+        self.assertEqual(info["file"], "Test_Pack.zip")
+        self.assertEqual(self.get(info["url"])[0], 200)
+        self.assertEqual(self.get("/client/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+        self.assertEqual(self.get("/client/settings.json")[0], 404)  # tylko pliki z indeksu
+        self.assertEqual(self.get("/client/../state/version")[0], 404)
+        import zipfile
+        with zipfile.ZipFile(web.prism_path("out", "Test_Pack.zip")) as z:
+            cfg = z.read("Test Pack/instance.cfg").decode()
+        self.assertIn("http://mc.example:8080/client/pack.toml", cfg)
+        self.assertNotIn(self.tok, cfg)
+        self.assertEqual(self.get(f"/prism/{self.tok}/pack.toml")[0], 200)  # link z tokenem dalej działa
+
+    def test_request_rate_limit(self):
+        with mock.patch.object(web, "PRISM_RATE_MAX", 3):
+            web.PRISM_RATE.clear()
+            codes = [self.get(f"/prism/{self.tok}/pack.toml")[0] for _ in range(4)]
+        web.PRISM_RATE.clear()
+        self.assertEqual(codes, [200, 200, 200, 429])
+
+    def test_validation(self):
+        old = web.prism_settings()
+        for bad in ({"server_addr": "a b"}, {"base_url": "javascript:alert(1)"}, {"mem_min": 9000, "mem_max": 4000},
+                    {"java": "11"}):
+            with self.assertRaises(web.ApiError, msg=bad):
+                web.prism_validate(bad, old)
+
+
+if __name__ == "__main__":
+    unittest.main()

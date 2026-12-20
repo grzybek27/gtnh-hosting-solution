@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/); `GTNH_CLI_VERSION` in `src/gtnh` is the project version.
+
+## [Unreleased]
+
+First public release candidate.
+
+### Installer
+- Proxmox installer in community-scripts/ProxmoxVE style (`ct/gtnh.sh` + `install/gtnh-install.sh`), with a standalone fallback (`misc/gtnh-standalone.sh`) when the community-scripts engine is unavailable.
+- Unattended options: `GTNH_VERSION`, `GTNH_SERVER_PORT`, `GTNH_ACCEPT_EULA`, `GTNH_START`, `GTNH_BACKUP_TIMER`.
+
+### Server management (`gtnh`)
+- Pristine release + overlay model: your mods, disabled mods, configs and single config keys survive every update.
+- Java (Eclipse Temurin) picked and installed per pack; tuned heap and GC defaults; or the pack's own JVM arguments.
+- Live backups, restore, rollback; scheduled backups and restarts with player warnings.
+- `gtnh support-bundle [--anonymize]`: diagnostics archive with secrets redacted.
+- English messages by default, Polish with `GTNH_LANG=pl` (or `auto` from the system locale).
+- Input validation for `gtnh set`, `prop set`, `java use` and backup tags; `rebuild` keeps a copy of manually edited configs; `cleanup` never deletes a replaced world without an explicit yes.
+
+### Safer GTNH updates
+- `gtnh update --dry-run` and a pre-update report:
+  - pack mod changes;
+  - overlay mods that the new pack now ships;
+  - dead disable patterns;
+  - overridden config files that the pack changed;
+  - removed config keys;
+  - changelog;
+  - disk space.
+- Automatic step-by-step updates across skipped major versions (e.g. 2.7 → 2.8.4 → 2.9), migrating the world on each step.
+- Downgrades over an existing world are refused without `--force`.
+- `misc/gtnh-update-test.sh`: try an update on a throw-away clone of the container first.
+
+### Web panel
+- Accounts with roles (viewer / operator / admin), PBKDF2 hashes, rate limiting, audit log, PL/EN UI.
+- Runs without root; privileged actions go through the `gtnh-priv` whitelist.
+- Reverse-proxy support (`WEB_TRUST_PROXY`, `WEB_PROXY_FROM`, secure cookies).
+
+### Project
+- MIT license, CI (ShellCheck, bats, Python tests), weekly canary for external dependencies.
+- Signed releases (minisign) and verified `gtnh self-update`.
+- `RELEASING.md` and `misc/prepare-publish.sh` (sets the repository path and signing key in one step).
+- English README with a Polish translation.

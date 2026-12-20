@@ -38,7 +38,8 @@ done
   exit 1
 }
 # self-update must point at a remote repo, never at the temporary local copy
-GTNH_UPDATE_URL="$GTNH_REPO_RAW"; [[ $GTNH_UPDATE_URL == file://* ]] && GTNH_UPDATE_URL="${COMMUNITY_SCRIPTS_URL:-$GTNH_HOME_REPO}"
+# REPO_RAW (self-update --channel main) follows the branch, not the pinned commit
+GTNH_UPDATE_URL="${GTNH_REPO_MAIN:-$GTNH_REPO_RAW}"; [[ $GTNH_UPDATE_URL == file://* ]] && GTNH_UPDATE_URL="${COMMUNITY_SCRIPTS_URL:-$GTNH_HOME_REPO}"
 $STD env INIT_REPO_RAW="$GTNH_UPDATE_URL" bash /tmp/gtnh _setup
 rm -f /tmp/gtnh
 msg_ok "Installed gtnh manager $(/opt/gtnh/bin/gtnh version)"

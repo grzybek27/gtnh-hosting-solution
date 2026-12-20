@@ -15,6 +15,16 @@
 # =============================================================================
 set -Eeuo pipefail
 COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main}"
+# raw.githubusercontent.com caches each file for ~5 minutes, so right after a
+# push the files could come from different commits. Pin one commit for this
+# install; the installed system keeps following the branch (GTNH_REPO_MAIN).
+GTNH_REPO_MAIN=$COMMUNITY_SCRIPTS_URL
+if [[ $COMMUNITY_SCRIPTS_URL =~ ^https://raw\.githubusercontent\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/main$ ]]; then
+  _gh="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+  _sha=$(curl -fsSL -H 'Accept: application/vnd.github.sha' \
+    "https://api.github.com/repos/$_gh/commits/main" 2>/dev/null || true)
+  if [[ $_sha =~ ^[0-9a-f]{40}$ ]]; then COMMUNITY_SCRIPTS_URL="https://raw.githubusercontent.com/$_gh/$_sha"; fi
+fi
 # Local checkout only when run as a file (not via bash -c "$(curl …)").
 SRC_DIR=""
 if [[ -f ${BASH_SOURCE[0]:-} ]]; then SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"; fi
@@ -109,7 +119,7 @@ fi
 rm -rf "$tmp"
 
 # The install script does `source /dev/stdin <<<"$FUNCTIONS_FILE_PATH"`.
-pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 COMMUNITY_SCRIPTS_URL="$COMMUNITY_SCRIPTS_URL" \
+pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 COMMUNITY_SCRIPTS_URL="$COMMUNITY_SCRIPTS_URL" GTNH_REPO_MAIN="$GTNH_REPO_MAIN" \
   GTNH_LOCAL_SRC=/root/gtnh-src GTNH_VERSION="${GTNH_VERSION:-}" GTNH_SERVER_PORT="${GTNH_SERVER_PORT:-}" \
   GTNH_ACCEPT_EULA="${GTNH_ACCEPT_EULA:-}" GTNH_START="${GTNH_START:-}" GTNH_BACKUP_TIMER="${GTNH_BACKUP_TIMER:-}" \
   bash -c 'FUNCTIONS_FILE_PATH="$(cat /root/gtnh-install-shim.func)" bash /root/gtnh-install.sh'

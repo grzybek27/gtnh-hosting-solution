@@ -38,7 +38,6 @@ This document describes how gtnh lays out a server, builds it from the GTNH pack
 │   ├── config/                whole-file overrides for server/config/
 │   ├── config-set.txt         single keys: file|key|value
 │   ├── root/                  files copied to the server root
-│   ├── hooks/post-build.d/    executable scripts run after each build
 │   ├── jvm-custom.args        JVM arguments for JVM_MODE=custom
 │   └── client/                client-only additions for the player pack (never reach the server)
 │       └── mods/ config/ resourcepacks/ shaderpacks/
@@ -87,7 +86,7 @@ A GTNH pack is never modified in place. It is unpacked once into `releases/<vers
    4. copy `overlay/root/` over `server/`;
    5. restore `PERSIST_CONFIG`;
    6. apply each `config-set.txt` line to its file (Forge `X:key=` and plain `key=value` syntax);
-   7. run executable hooks in `overlay/hooks/post-build.d/` with `SERVER_DIR`, `GTNH_VERSION` and `GTNH_HOME` set.
+   7. run executable hooks in `/etc/gtnh/hooks/post-build.d/` (root-owned, not group/other-writable; the overlay is writable by group `gtnh`, so hooks are never taken from there) with `SERVER_DIR`, `GTNH_VERSION` and `GTNH_HOME` set.
 5. Write `managed.list` and `state/version`, delete the config baseline, fix ownership and permissions.
 
 Anything not in `managed.list`, such as the world, player data and files mods create at run time, survives a build. Because `config/` is rebuilt from the pack, edits made directly in `server/config/` are lost unless they are in the overlay. Before an update or rebuild, gtnh compares `server/config/` with the baseline and offers to save changed files to `overlay/config/`. In unattended mode, or if you decline, it copies them to `backups/config-changes-<date>/` instead.

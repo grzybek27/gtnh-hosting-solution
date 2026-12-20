@@ -4,6 +4,17 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+### Security
+- Root never follows symlinks or runs code from the group-writable trees (`overlay/`, `server/`, `state/`); files there are written atomically through private temp files.
+- Post-build hooks moved to `/etc/gtnh/hooks/post-build.d` (root-owned); `overlay/hooks/post-build.d` is ignored with a warning.
+- Backup restore validates the version metadata and never restores file ownership from the archive; `--overlay` checks the backup before stopping the server.
+- `gtnh-priv --run` only runs inside its systemd unit; tighter patterns for schedules and mod patterns.
+- Panel: login rate limits per IP, pinned and checksummed packwiz bootstrap, Subresource Integrity for the editor, validated request sizes and request timeouts, generic error pages.
+- Support bundles also redact `pwd` keys and Discord webhook URLs.
+
+### Fixed
+- `gtnh java use N` no longer saves a Java version that failed to install; `gtnh prop get` of a missing key exits with an error.
+
 ## [1.0.0-rc.1] - 2026-12-21
 
 First public release candidate.

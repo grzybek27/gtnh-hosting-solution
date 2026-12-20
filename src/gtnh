@@ -10,7 +10,7 @@
 #      config/            pliki nadpisujące config/ z paczki (cały plik)
 #      config-set.txt     pojedyncze klucze w configach: plik|klucz|wartość
 #      root/              pliki kopiowane do katalogu głównego serwera
-#      hooks/post-build.d skrypty wykonywane po złożeniu instancji
+#  /etc/gtnh/hooks/post-build.d  skrypty (root) wykonywane po złożeniu instancji
 #    server/              działający serwer (świat, gracze, configi)
 #    java/<N>/            Java (Eclipse Temurin) instalowana per wersja główna
 #    backups/             backupy .tar.zst
@@ -73,6 +73,7 @@ SERVER_DIR="$GTNH_HOME/server"
 REL_DIR="$GTNH_HOME/releases"
 DL_DIR="$GTNH_HOME/downloads"
 OVERLAY="$GTNH_HOME/overlay"
+HOOKS_DIR=/etc/gtnh/hooks/post-build.d   # root-only: scripts run as root after each build
 JVM_CUSTOM_FILE="${JVM_CUSTOM_FILE:-$OVERLAY/jvm-custom.args}"
 STATE="$GTNH_HOME/state"
 JAVA_DIR="$GTNH_HOME/java"
@@ -128,12 +129,43 @@ need_root() { [[ $EUID -eq 0 ]] || die "$(_t 'This command requires root.')"; }
 in_list() { local x=$1; shift; local i; for i in "$@"; do [[ $i == "$x" ]] && return 0; done; return 1; }
 trim() { local s=$1; s=${s##+([[:space:]])}; s=${s%%+([[:space:]])}; printf '%s' "$s"; }
 # Append a line, adding the missing trailing newline first.
-append_line() { [[ -s $1 && -n $(tail -c1 "$1") ]] && echo >> "$1"; printf '%s\n' "$2" >> "$1"; }
+append_line() {
+  [[ -L $1 ]] && die "$(_t 'Refusing to write through a symlink: %s' "$1")"
+  [[ -s $1 && -n $(tail -c1 "$1") ]] && echo >> "$1"; printf '%s\n' "$2" >> "$1"
+}
 curl_progress() { [[ -t 2 ]] && echo --progress-bar || echo -sS; }
 fmt_secs() { local s=$1; if (( s >= 60 && s % 60 == 0 )); then echo "$((s/60)) min"; else echo "$s s"; fi; }
 
-state_get() { [[ -f $STATE/$1 ]] && cat "$STATE/$1"; }
-state_set() { mkdir -p "$STATE"; printf '%s\n' "$2" > "$STATE/$1"; chown "$GTNH_USER:" "$STATE/$1" 2>/dev/null || true; }
+# --- writing into trees the gtnh group can write (state/ server/ overlay/ backups/)
+# Root must never follow a symlink planted there (it could point at
+# /etc/gtnh/gtnh.conf, which root sources). Write a temp file in the same dir
+# and rename it over the target: rename replaces a symlink, not its target.
+safe_write() {  # <path> [mode] — content from stdin
+  local p=$1 mode=${2:-0660} d t
+  d=$(dirname "$p"); [[ -L $d ]] && die "$(_t 'Refusing to write through a symlinked directory: %s' "$d")"
+  mkdir -p "$d"
+  t=$(mktemp "$d/.gtnh.XXXXXXXX") || die "$(_t 'Cannot write %s' "$p")"
+  cat > "$t"
+  chown -h "$GTNH_USER:$GTNH_USER" "$t" 2>/dev/null || true
+  chmod "$mode" "$t"; mv -fT "$t" "$p"
+}
+# Path must resolve inside a directory (no .., no symlink escaping it).
+in_tree() {  # <path> <dir>
+  local rp root
+  rp=$(realpath -m -- "$1" 2>/dev/null) || return 1
+  root=$(realpath -m -- "$2" 2>/dev/null) || return 1
+  [[ $rp == "$root"/* ]]
+}
+state_get() {
+  [[ -f $STATE/$1 && ! -L $STATE/$1 ]] || return 1
+  local v; v=$(head -c 4096 "$STATE/$1")
+  # used in paths and file names: refuse anything that is not a plain version
+  if [[ $1 == version || $1 == previous_version ]] && [[ ! $v =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$ ]]; then
+    die "$(_t 'Invalid content in %s.' "$STATE/$1")"
+  fi
+  printf '%s\n' "$v"
+}
+state_set() { printf '%s\n' "$2" | safe_write "$STATE/$1"; }
 
 # --------------------------------------------------------------- service ----
 svc_state() { systemctl show -p ActiveState --value "$UNIT" 2>/dev/null || echo unknown; }
@@ -351,7 +383,7 @@ jvm_build_args() {
   if [[ $JVM_MODE == pack ]]; then
     local sh line tok t; local -a toks=() out=()
     for sh in "$SERVER_DIR/startserver-java9.sh" "$SERVER_DIR/startserver.sh"; do
-      [[ -f $sh ]] || continue
+      [[ -f $sh && ! -L $sh ]] || continue
       line=$(grep -m1 -E '(^|[[:space:]/"])java"?[[:space:]].*-jar' "$sh" || true)
       [[ -n $line ]] && break
     done
@@ -364,17 +396,17 @@ jvm_build_args() {
         # java does not expand an @argfile inside another @argfile: inline it
         if [[ $tok == @* ]]; then
           local af=${tok#@}; [[ $af == /* ]] || af="$SERVER_DIR/$af"
-          [[ -f $af ]] && while IFS= read -r t; do out+=("$t"); done < <(tr -s ' \t\r' '\n' < "$af" | grep -vE '^(-Xm[sxn].*)?$')
+          # read as root by `gtnh jvm`: only regular files inside the server dir
+          [[ -f $af && ! -L $af ]] && in_tree "$af" "$SERVER_DIR" && while IFS= read -r t; do out+=("$t"); done < <(tr -s ' \t\r' '\n' < "$af" | grep -vE '^(-Xm[sxn].*)?$')
           continue
         fi
         out+=("$tok")
       done
-    elif [[ -f $SERVER_DIR/java9args.txt ]]; then
+    elif [[ -f $SERVER_DIR/java9args.txt && ! -L $SERVER_DIR/java9args.txt ]]; then
       out=(-Dfml.readTimeout=180)
       while IFS= read -r tok; do out+=("$tok"); done < <(tr -s ' \t\r' '\n' < "$SERVER_DIR/java9args.txt" | grep -vE '^(-Xm[sxn].*)?$')
     fi
-    printf '%s\n' "${out[@]}" > "$STATE/pack-jvm.args"
-    chown "$GTNH_USER:" "$STATE/pack-jvm.args" 2>/dev/null || true
+    printf '%s\n' "${out[@]}" | safe_write "$STATE/pack-jvm.args"
     JVM_ARGS=("-Xms${heap}M" "-Xmx${heap}M" "@$STATE/pack-jvm.args")
     [[ $FML_AUTO_CONFIRM == yes || -f $STATE/confirm-once ]] && JVM_ARGS+=(-Dfml.queryResult=confirm)
     # shellcheck disable=SC2206
@@ -382,12 +414,11 @@ jvm_build_args() {
     return 0
   fi
 
-  if [[ -f $SERVER_DIR/java9args.txt ]]; then
+  if [[ -f $SERVER_DIR/java9args.txt && ! -L $SERVER_DIR/java9args.txt ]]; then
     # Pack args minus heap/GC selection (ours win, and two GCs would be fatal).
     local filt='^(-Xm[sxn].*|-XX:[+-]Use[A-Za-z]*GC|-XX:[+-]ZGenerational|-XX:[+-]AlwaysPreTouch)$'
     [[ $gc == pack ]] && filt='^(-Xm[sxn].*)$'
-    tr -s ' \t\r' '\n' < "$SERVER_DIR/java9args.txt" | grep -vE "$filt" | grep -v '^$' > "$STATE/pack-jvm.args" || true
-    chown "$GTNH_USER:" "$STATE/pack-jvm.args" 2>/dev/null || true
+    { tr -s ' \t\r' '\n' < "$SERVER_DIR/java9args.txt" | grep -vE "$filt" | grep -v '^$' || true; } | safe_write "$STATE/pack-jvm.args"
     JVM_ARGS+=("@$STATE/pack-jvm.args")
   fi
 
@@ -549,8 +580,12 @@ prune_releases() {
 # ------------------------------------------------------------------- build ---
 cfg_apply_one() {  # <file> <key> <value>
   local f=$1 tmp rc=0
+  # only regular files inside the server dir (config-set.txt is group-writable)
+  if [[ -L $f ]] || ! in_tree "$f" "$SERVER_DIR"; then
+    warn "$(_t 'config-set: refusing %s (outside the server directory or a symlink)' "${f#"$SERVER_DIR"/}")"; return 1
+  fi
   [[ -f $f ]] || { warn "$(_t 'config-set: file %s not found' "${f#"$SERVER_DIR"/}")"; return 1; }
-  tmp=$(mktemp)
+  tmp=$(mktemp "$(dirname "$f")/.gtnh.XXXXXXXX")
   K=$2 V=$3 awk '
     BEGIN { key = ENVIRON["K"]; val = ENVIRON["V"]; n = 0 }
     {
@@ -566,7 +601,7 @@ cfg_apply_one() {  # <file> <key> <value>
       print
     }
     END { exit (n > 0 ? 0 : 3) }' "$f" > "$tmp" || rc=$?
-  if (( rc == 0 )); then cat "$tmp" > "$f"; else warn "$(_t "config-set: key '%s' not found in %s" "$2" "${f#"$SERVER_DIR"/}")"; fi
+  if (( rc == 0 )); then chmod --reference="$f" "$tmp"; chown -h --reference="$f" "$tmp"; mv -fT "$tmp" "$f"; else warn "$(_t "config-set: key '%s' not found in %s" "$2" "${f#"$SERVER_DIR"/}")"; fi
   rm -f "$tmp"
   return $rc
 }
@@ -576,6 +611,9 @@ cfg_apply_all() {
   while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r p k v <<<"$line"
+    p=$(trim "$p")
+    [[ $p =~ ^(config/[^/].*|server\.properties)$ && $p != *..* ]] \
+      || { warn "$(_t 'config-set: ignoring %s (only files under config/ or server.properties)' "$p")"; continue; }
     cfg_apply_one "$SERVER_DIR/$(trim "$p")" "$(trim "$k")" "$(trim "$v")" || true
   done < "$f"
 }
@@ -603,7 +641,7 @@ build_instance() {
   fi
 
   # 2) copy pristine release
-  : > "$managed.new"
+  local mnew; mnew=$(mktemp "$STATE/.managed.XXXXXXXX")
   local entry name
   shopt -s dotglob nullglob
   for entry in "$rel"/*; do
@@ -616,7 +654,7 @@ build_instance() {
     fi
     rm -rf -- "${srv:?}/$name"
     cp -a --reflink=auto "$entry" "$srv/$name"
-    echo "$name" >> "$managed.new"
+    echo "$name" >> "$mnew"
   done
   shopt -u dotglob nullglob
 
@@ -646,13 +684,22 @@ build_instance() {
 
   # 4) hooks
   local h
-  for h in "$OVERLAY"/hooks/post-build.d/*; do
-    [[ -f $h && -x $h ]] || continue
+  # Hooks run as root, so they live in a root-only directory. The old place,
+  # overlay/hooks/ (group-writable), is ignored for safety.
+  if compgen -G "$OVERLAY/hooks/post-build.d/*" >/dev/null; then
+    warn "$(_t 'overlay/hooks/post-build.d is ignored (anyone in group gtnh could write it). Move hooks to %s.' "$HOOKS_DIR")"
+  fi
+  [[ -d $HOOKS_DIR || $EUID -ne 0 ]] || install -d -o root -g root -m 0755 "$HOOKS_DIR"
+  for h in "$HOOKS_DIR"/*; do
+    [[ -f $h && -x $h && ! -L $h ]] || continue
+    if [[ $(stat -c '%u' "$h") != 0 || $(( 8#$(stat -c '%a' "$h") & 8#022 )) != 0 ]]; then
+      warn "$(_t 'Hook %s skipped: it must be owned by root and not writable by group/others.' "${h##*/}")"; continue
+    fi
     info "Hook: ${h##*/}"
     SERVER_DIR=$srv GTNH_VERSION=$ver GTNH_HOME=$GTNH_HOME "$h" || warn "$(_t 'Hook %s failed' "${h##*/}")"
   done
 
-  mv "$managed.new" "$managed"
+  chmod 0664 "$mnew"; mv -fT "$mnew" "$managed"
   state_set version "$ver"
   rm -f "$STATE/config-baseline.sha256"
   chown -R "$GTNH_USER:$GTNH_USER" "$STATE"; fix_perms
@@ -694,7 +741,8 @@ config_capture_files() {
     f=${f#./}; [[ $f == config/* ]] || f="config/$f"
     [[ -f $SERVER_DIR/$f ]] || { warn "$(_t 'File %s not found' "$f")"; continue; }
     mkdir -p "$(dirname "$OVERLAY/$f")"
-    cp -a "$SERVER_DIR/$f" "$OVERLAY/$f"
+    in_tree "$OVERLAY/$f" "$OVERLAY" || { warn "$(_t 'Refusing to write through a symlink: %s' "overlay/$f")"; continue; }
+    cp -a --remove-destination "$SERVER_DIR/$f" "$OVERLAY/$f"
     ok "$(_t 'Saved to overlay: %s' "$f")"
   done
 }
@@ -702,8 +750,8 @@ config_guard_before_update() {
   # No baseline (server not started since the last build): changes cannot be
   # told apart, so keep a copy of the whole config/ instead of losing edits.
   if [[ ! -f $STATE/config-baseline.sha256 && -d $SERVER_DIR/config ]]; then
-    local d; d="$BACKUP_DIR/config-changes-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$d" && cp -a "$SERVER_DIR/config" "$d/"
+    mkdir -p "$BACKUP_DIR"; local d; d=$(mktemp -d "$BACKUP_DIR/config-changes-$(date +%Y%m%d-%H%M%S)-XXXX")
+    cp -a "$SERVER_DIR/config" "$d/"
     warn "$(_t 'No config baseline yet — copied the whole config/ as a precaution: %s' "$d")"
     return 0
   fi
@@ -716,8 +764,7 @@ config_guard_before_update() {
   if [[ $ASSUME_YES != 1 ]] && confirm "$(_t 'Save them to overlay/config (applied on top of the new version)?')" y; then
     config_capture_files "${ch[@]}"
   else
-    local d; d="$BACKUP_DIR/config-changes-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$d"
+    mkdir -p "$BACKUP_DIR"; local d; d=$(mktemp -d "$BACKUP_DIR/config-changes-$(date +%Y%m%d-%H%M%S)-XXXX")
     ( cd "$SERVER_DIR" && cp -a --parents "${ch[@]}" "$d/" )
     warn "$(_t 'Safety copy of the changes: %s' "$d")"
   fi
@@ -738,7 +785,7 @@ backup_create() {
     while IFS= read -r e; do [[ $e == config ]] || ex+=("--exclude=./$e"); done < "$STATE/managed.list"
   fi
   for e in $BACKUP_EXCLUDE; do ex+=("--exclude=./$e"); done
-  printf 'version=%s\ndate=%s\ntag=%s\ncli=%s\n' "$ver" "$(date -Is)" "$tag" "$GTNH_CLI_VERSION" > "$SERVER_DIR/.gtnh-backup"
+  printf 'version=%s\ndate=%s\ntag=%s\ncli=%s\n' "$ver" "$(date -Is)" "$tag" "$GTNH_CLI_VERSION" | safe_write "$SERVER_DIR/.gtnh-backup"
 
   if running; then
     was=1
@@ -763,7 +810,7 @@ backup_create() {
   mv "$f.part" "$f"
   ok "$(_t 'Backup ready: %s' "$(du -h --apparent-size "$f" | cut -f1)")"
   if [[ -n $BACKUP_HOOK ]]; then
-    info "$(_t 'Backup hook: %s' "$BACKUP_HOOK")"
+    info "$(_t 'Running the backup hook (BACKUP_HOOK)…')"
     bash -c "$BACKUP_HOOK \"\$1\"" _ "$f" || warn "$(_t 'BACKUP_HOOK failed')"
   fi
 }
@@ -785,17 +832,22 @@ backup_restore() {
   [[ -f $f ]] || die "$(_t 'Backup not found: %s' "$1")"
   ver=$(tar --use-compress-program=zstd -xOf "$f" ./.gtnh-backup 2>/dev/null | sed -n 's/^version=//p')
   [[ -n $ver ]] || die "$(_t 'The backup has no version metadata.')"
+  [[ $ver =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.-]+)?$ ]] || die "$(_t 'The backup has invalid version metadata.')"
   confirm "$(_t 'Restore %s (GTNH %s)? The current state will be moved aside.' "${f##*/}" "$ver")" n || return 1
+  # unpack the overlay first: a backup without one must fail before anything stops
+  local tmp=""
+  if (( with_ov )); then
+    tmp=$(mktemp -d "$GTNH_HOME/.ovrestore.XXXX")
+    tar --use-compress-program=zstd --no-same-owner -C "$tmp" -xf "$f" .gtnh-overlay 2>/dev/null && [[ -d $tmp/.gtnh-overlay ]] \
+      || { rm -rf "$tmp"; die "$(_t 'This backup has no overlay (made before overlay was included).')"; }
+  fi
   if [[ ! -d $REL_DIR/$ver ]]; then resolve_target "$ver"; fetch_release; fi
   ensure_java "$ver"
   local was=0; running && was=1
   server_stop warn
   aside="$GTNH_HOME/server.pre-restore-$(date +%Y%m%d-%H%M%S)"
   if (( with_ov )); then
-    local tmp ova; ova="$GTNH_HOME/overlay.pre-restore-$(date +%Y%m%d-%H%M%S)"
-    tmp=$(mktemp -d "$GTNH_HOME/.ovrestore.XXXX")
-    tar --use-compress-program=zstd -C "$tmp" -xf "$f" .gtnh-overlay 2>/dev/null \
-      || { rm -rf "$tmp"; die "$(_t 'This backup has no overlay (made before overlay was included).')"; }
+    local ova; ova="$GTNH_HOME/overlay.pre-restore-$(date +%Y%m%d-%H%M%S)"
     [[ -d $OVERLAY ]] && mv "$OVERLAY" "$ova"
     mv "$tmp/.gtnh-overlay" "$OVERLAY"; rm -rf "$tmp"
     ok "$(_t 'Overlay restored. Previous overlay: %s' "$ova")"
@@ -804,10 +856,10 @@ backup_restore() {
   rm -f "$STATE/managed.list"
   build_instance "$ver"
   info "$(_t 'Extracting the backup…')"
-  tar --use-compress-program=zstd -C "$SERVER_DIR" --exclude=.gtnh-overlay --exclude=./.gtnh-overlay -xf "$f"
+  tar --use-compress-program=zstd --no-same-owner -C "$SERVER_DIR" --exclude=.gtnh-overlay --exclude=./.gtnh-overlay -xf "$f"
   fix_perms
   # mod set may differ from what the world last saw → auto-confirm block ID changes once
-  : > "$STATE/confirm-once"; chown "$GTNH_USER:" "$STATE/confirm-once"
+  : | safe_write "$STATE/confirm-once"
   ok "$(_t 'Restored. Previous state: %s (remove: gtnh cleanup)' "$aside")"
   (( was )) && server_start
   return 0
@@ -1088,14 +1140,14 @@ cmd_update() {
     info "$(_t '── Intermediate step: GTNH %s ──' "$s")"
     resolve_target "$s"; fetch_release; ensure_java "$s"
     build_instance "$s"
-    : > "$STATE/confirm-once"; chown "$GTNH_USER:" "$STATE/confirm-once"
+    : | safe_write "$STATE/confirm-once"
     migrate_world_once "$s"
   done
   (( ${#steps[@]} )) && resolve_target "$final"
 
   build_instance "$final"
   if [[ -n $cur && $cur != "$final" ]]; then
-    : > "$STATE/confirm-once"; chown "$GTNH_USER:" "$STATE/confirm-once"
+    : | safe_write "$STATE/confirm-once"
     info "$(_t 'The first start after the update confirms block ID changes automatically (fml.queryResult=confirm).')"
   fi
   prune_releases
@@ -1192,8 +1244,8 @@ cmd_mods() {
       find "$SERVER_DIR/mods" -type f -iname "*$1*" -printf '%P\n' | sort ;;
     disable)
       (( $# )) || die "$(_t "Usage: gtnh mods disable <pattern>   (e.g. 'journeymap*' or the exact jar name)")"
-      local pat=$1; [[ $pat != */* ]] || die "$(_t 'A pattern matches jar file names only, without a directory: %s' "$pat")"; [[ $pat == *[\*\?\[]* ]] || pat="$pat*"
-      grep -qxiF "$pat" "$dl" && { info "$(_t 'Already disabled: %s' "$pat")"; return 0; }
+      local pat=$1; [[ $pat != -* ]] || die "$(_t 'A pattern must not start with -: %s' "$pat")"; [[ $pat != */* ]] || die "$(_t 'A pattern matches jar file names only, without a directory: %s' "$pat")"; [[ $pat == *[\*\?\[]* ]] || pat="$pat*"
+      grep -qxiF -- "$pat" "$dl" && { info "$(_t 'Already disabled: %s' "$pat")"; return 0; }
       local m; m=$(find "$REL_DIR/$(state_get version)/mods" -type f -iname "$pat" -printf '  %P\n' 2>/dev/null || true)
       [[ -n $m ]] || warn "$(_t 'The pattern matches no mod in the pack.')"
       [[ -n $m ]] && { _t 'Will be disabled:'; echo; echo "$m"; }
@@ -1201,9 +1253,9 @@ cmd_mods() {
       apply_hint ;;
     enable)
       (( $# )) || die "$(_t 'Usage: gtnh mods enable <pattern>')"
-      local pat=$1; grep -qxF "$pat" "$dl" || pat="$pat*"
-      grep -qxF "$pat" "$dl" || die "$(_t 'No such pattern in mods-disabled.txt')"
-      grep -vxF "$pat" "$dl" > "$dl.tmp" || true; mv "$dl.tmp" "$dl"
+      local pat=$1; [[ $pat != -* ]] || die "$(_t 'A pattern must not start with -: %s' "$pat")"; grep -qxF -- "$pat" "$dl" || pat="$pat*"
+      grep -qxF -- "$pat" "$dl" || die "$(_t 'No such pattern in mods-disabled.txt')"
+      { grep -vxF -- "$pat" "$dl" || true; } | safe_write "$dl"
       ok "$(_t 'Enabled: %s' "$pat")"; apply_hint ;;
     add)
       (( $# )) || die "$(_t 'Usage: gtnh mods add <url|file.jar>')"
@@ -1211,16 +1263,18 @@ cmd_mods() {
       if [[ $src =~ ^https?:// ]]; then
         name=${src##*/}; name=${name%%\?*}
         [[ $name == *.jar ]] || die "$(_t 'The URL must point to a .jar file')"
-        curl -fL --retry 3 -o "$OVERLAY/mods/$name" "$src"
+        local re_jar='^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}\.jar$'; [[ $name =~ $re_jar ]] || die "$(_t 'Invalid file name: %s' "$name")"
+        local tj; tj=$(mktemp "$OVERLAY/mods/.gtnh.XXXXXXXX"); curl -fL --retry 3 -o "$tj" "$src" || { rm -f "$tj"; die "$(_t 'Download failed: %s' "$src")"; }
+        mv -fT "$tj" "$OVERLAY/mods/$name"
       else
-        [[ -f $src ]] || die "$(_t 'File %s not found' "$src")"; name=${src##*/}; cp -a "$src" "$OVERLAY/mods/$name"
+        [[ -f $src ]] || die "$(_t 'File %s not found' "$src")"; name=${src##*/}; cp --remove-destination "$src" "$OVERLAY/mods/$name"
       fi
       unzip -tq "$OVERLAY/mods/$name" >/dev/null 2>&1 || { rm -f "$OVERLAY/mods/$name"; die "$(_t 'This is not a valid .jar file')"; }
       local stem; stem=$(sed -E 's/[-_ ]?v?[0-9].*$//' <<<"$name")
       if [[ -n $stem ]] && find "$SERVER_DIR/mods" -maxdepth 2 -type f -iname "$stem*" ! -name "$name" | grep -q .; then
         warn "$(_t "The pack already has a similar mod (%s*). If yours is a newer version, disable the old one: gtnh mods disable '%s*'" "$stem" "$stem")"
       fi
-      chown "$GTNH_USER:$GTNH_USER" "$OVERLAY/mods/$name"; chmod 0660 "$OVERLAY/mods/$name"
+      chown -h "$GTNH_USER:$GTNH_USER" "$OVERLAY/mods/$name"; [[ -L $OVERLAY/mods/$name ]] || chmod 0660 "$OVERLAY/mods/$name"
       ok "$(_t 'Added: %s' "overlay/mods/$name")"; apply_hint ;;
     remove)
       (( $# )) || die "$(_t 'Usage: gtnh mods remove <file.jar>')"
@@ -1279,9 +1333,9 @@ cmd_config() {
       [[ $k != *'|'* && $v != *'|'* ]] || die "$(_t "Key/value must not contain '|'")"
       cfg_apply_one "$SERVER_DIR/$p" "$k" "$v" || die "$(_t 'Not set (check the key name: gtnh config get %s %s)' "$p" "$k")"
       touch "$cs"
-      awk -F'|' -v p="$p" -v k="$k" '!(($1 == p) && ($2 == k))' "$cs" > "$cs.tmp"; mv "$cs.tmp" "$cs"
+      awk -F'|' -v p="$p" -v k="$k" '!(($1 == p) && ($2 == k))' "$cs" | safe_write "$cs"
       append_line "$cs" "$p|$k|$v"
-      chown "$GTNH_USER:" "$SERVER_DIR/$p" 2>/dev/null || true
+      chown -h "$GTNH_USER:" "$SERVER_DIR/$p" 2>/dev/null || true
       ok "$(_t '%s: %s = %s (saved in overlay/config-set.txt)' "$p" "$k" "$v")"
       if running; then info "$(_t 'Server restart required (gtnh restart).')"; fi ;;
     get)
@@ -1292,7 +1346,7 @@ cmd_config() {
     unset)
       (( $# >= 2 )) || die "$(_t 'Usage: gtnh config unset <file> <key>')"
       local p; p=$(cfg_path "$1")
-      awk -F'|' -v p="$p" -v k="${2#[A-Za-z]:}" '!(($1 == p) && ($2 == k))' "$cs" > "$cs.tmp"; mv "$cs.tmp" "$cs"
+      awk -F'|' -v p="$p" -v k="${2#[A-Za-z]:}" '!(($1 == p) && ($2 == k))' "$cs" | safe_write "$cs"
       ok "$(_t 'Rule removed (the value returns to the default on the next gtnh rebuild).')" ;;
     list) [[ -f $cs ]] && grep -vE '^[[:space:]]*(#|$)' "$cs" || true; find "$OVERLAY/config" -type f -printf 'config/%P\n' 2>/dev/null | sed "s|^|$(_t 'file:') |" ;;
     *) die "$(_t 'Usage: gtnh config [changes | capture [--all|file…] | diff F | edit F | set F K V | get F [K] | unset F K | list]')" ;;
@@ -1304,7 +1358,8 @@ cmd_prop() {
   case ${1:-list} in
     list) cat "$f" ;;
     get) (( $# >= 2 )) || die "$(_t 'Usage: gtnh prop [list | get K | set K V]')"
-      K=$2 awk 'index($0, ENVIRON["K"] "=") == 1 { print substr($0, length(ENVIRON["K"]) + 2) }' "$f" ;;
+      K=$2 awk 'index($0, ENVIRON["K"] "=") == 1 { print substr($0, length(ENVIRON["K"]) + 2); f = 1 } END { exit !f }' "$f" \
+        || die "$(_t 'No such key: %s' "$2")" ;;
     set) (( $# >= 3 )) || die "$(_t 'Usage: gtnh prop set <key> <value>')"
       local k=$2 v=$3
       [[ $k =~ ^[a-z][a-z0-9.-]{0,63}$ ]] || die "$(_t 'Invalid key: %s' "$k")"
@@ -1320,7 +1375,7 @@ cmd_prop() {
       if K=$k awk 'index($0, ENVIRON["K"] "=") == 1 { f = 1 } END { exit !f }' "$f"; then
         cfg_apply_one "$f" "$k" "$v" || die "$(_t 'Could not set %s.' "$k")"
       else append_line "$f" "$k=$v"; fi
-      chown "$GTNH_USER:" "$f"; ok "$k=$3"; if running; then info "$(_t 'Restart required (gtnh restart).')"; fi ;;
+      chown -h "$GTNH_USER:" "$f"; ok "$k=$3"; if running; then info "$(_t 'Restart required (gtnh restart).')"; fi ;;
     *) die "$(_t 'Usage: gtnh prop [list | get K | set K V]')" ;;
   esac
 }
@@ -1337,7 +1392,7 @@ cmd_java() {
       (( $# >= 2 )) || die "$(_t 'Usage: gtnh java use <version|auto>')"
       local v=$2; conf_validate JAVA_VERSION "$v"
       if [[ $v != auto ]] && (( v > $(release_java_max) )); then warn "$(_t 'The pack officially supports Java up to %s.' "$(release_java_max)")"; fi
-      conf_set JAVA_VERSION "$v"; JAVA_VERSION=$v; ensure_java
+      JAVA_VERSION=$v; ensure_java; conf_set JAVA_VERSION "$v"
       ok "$(_t 'Using Java %s.' "$(java_for_version)")"; if running; then info "$(_t 'Takes effect after a restart (gtnh restart).')"; fi ;;
     *) die "$(_t 'Usage: gtnh java [show | update | install N | use N|auto]')" ;;
   esac
@@ -1405,7 +1460,8 @@ conf_validate() {
     JVM_MODE) in_list "$v" pack tuned custom || bad="pack | tuned | custom" ;;
     GTNH_LANG) in_list "$v" auto en pl || bad="auto | en | pl" ;;
     STOP_TIMEOUT|START_TIMEOUT) [[ $v =~ ^[0-9]{1,5}$ ]] && (( v >= 10 )) || bad=$(_t 'seconds, 10 or more') ;;
-    BACKUP_KEEP|BACKUP_KEEP_UPDATE) [[ $v =~ ^[0-9]{1,4}$ ]] || bad=$(_t 'a number, 0 or more') ;;
+    BACKUP_KEEP|BACKUP_KEEP_UPDATE) [[ $v =~ ^[0-9]{1,4}$ ]] && (( v >= 1 )) || bad=$(_t 'a number, 1 or more') ;;
+    WEB_BIND) [[ $v =~ ^[0-9A-Fa-f.:]{2,45}$ ]] || bad=$(_t 'an IP address, e.g. 0.0.0.0 or 127.0.0.1') ;;
     KEEP_RELEASES) [[ $v =~ ^[0-9]{1,3}$ ]] && (( v >= 1 )) || bad=$(_t 'a number, 1 or more') ;;
     BACKUP_ZSTD_LEVEL) [[ $v =~ ^[0-9]{1,2}$ ]] && (( v >= 1 && v <= 19 )) || bad="1–19" ;;
     WEB_PORT) [[ $v =~ ^[0-9]{1,5}$ ]] && (( v >= 1 && v <= 65535 )) || bad="1–65535" ;;
@@ -1426,7 +1482,7 @@ cmd_schedule() {
       if [[ $spec == off ]]; then
         systemctl disable --now "gtnh-$what.timer"; ok "$(_t 'Schedule %s disabled.' "$what")"; return 0
       fi
-      systemd-analyze calendar "$spec" >/dev/null 2>&1 || die "$(_t 'Invalid OnCalendar format: %s' "$spec")"
+      systemd-analyze calendar -- "$spec" >/dev/null 2>&1 || die "$(_t 'Invalid OnCalendar format: %s' "$spec")"
       mkdir -p "/etc/systemd/system/gtnh-$what.timer.d"
       printf '[Timer]\nOnCalendar=\nOnCalendar=%s\n' "$spec" > "/etc/systemd/system/gtnh-$what.timer.d/schedule.conf"
       systemctl daemon-reload; systemctl enable --now "gtnh-$what.timer"
@@ -1478,7 +1534,7 @@ cmd_web() {
 
 cmd_eula() {
   case ${1:-show} in
-    accept) mkdir -p "$SERVER_DIR"; printf '# https://aka.ms/MinecraftEULA\neula=true\n' > "$SERVER_DIR/eula.txt"
+    accept) mkdir -p "$SERVER_DIR"; printf '# https://aka.ms/MinecraftEULA\neula=true\n' | safe_write "$SERVER_DIR/eula.txt"
             chown "$GTNH_USER:" "$SERVER_DIR/eula.txt" 2>/dev/null || true; ok "$(_t 'EULA accepted.')" ;;
     *) cat "$SERVER_DIR/eula.txt" 2>/dev/null || { _t 'no eula.txt'; echo; } ;;
   esac
@@ -1528,8 +1584,9 @@ cmd_cleanup() {
 redact() {  # stdin → stdout; --anonymize also masks IPv4 addresses and UUIDs
   local anon=${1:-}
   sed -E \
-    -e 's/((pass(word)?|passwd|secret|token|api[_-]?key|rcon\.password|webhook)[A-Za-z_.-]*[[:space:]]*[=:][[:space:]]*).*/\1<redacted>/I' \
+    -e 's/((pass(word)?|passwd|pwd|secret|token|api[_-]?key|rcon\.password|webhook)[A-Za-z_.-]*[[:space:]]*[=:][[:space:]]*).*/\1<redacted>/I' \
     -e 's#(https?://)[^/@[:space:]]+:[^/@[:space:]]+@#\1<redacted>@#g' \
+    -e 's#(/api/webhooks/)[^[:space:]]+#\1<redacted>#g' \
     -e 's/^(BACKUP_HOOK=).*/\1<redacted>/' |
   if [[ $anon == --anonymize ]]; then
     sed -E -e 's/\b([0-9]{1,3}\.){3}[0-9]{1,3}\b/x.x.x.x/g' \
@@ -1660,7 +1717,7 @@ ver_lt() {
 self_update_release() {  # <version|latest> <force 0|1>
   local want=$1 force=$2 url tmp f new
   [[ -n $SIGN_PUBKEY && $SIGN_PUBKEY != *CHANGE_ME* ]] \
-    || die "$(_t 'No release public key (SIGN_PUBKEY in %s). Unsigned channel: gtnh self-update --channel main' "$CONF_FILE")"
+    || die "$(_t 'This build has no release public key (SIGN_PUBKEY). Unsigned channel: gtnh self-update --channel main')"
   url=$(release_url "$want") || die "$(_t 'Release repository unknown — set GTNH_REPO=owner/name in %s.' "$CONF_FILE")"
   command -v minisign >/dev/null || { info "$(_t 'Installing %s…' minisign)"; LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install -y -qq minisign >/dev/null 2>&1; } \
     || die "$(_t 'minisign is missing (apt install minisign).')"
@@ -1875,7 +1932,8 @@ cmd__setup() {
   # _post-start (runs as $GTNH_USER) reads the unit's journal
   getent group systemd-journal >/dev/null && usermod -aG systemd-journal "$GTNH_USER"
   mkdir -p "$GTNH_HOME"/{bin,releases,downloads,java,state,server} "$BACKUP_DIR" \
-           "$OVERLAY"/{mods,config,root,hooks/post-build.d}
+           "$OVERLAY"/{mods,config,root}
+  install -d -o root -g root -m 0755 "$HOOKS_DIR"
   [[ $SELF == "$GTNH_HOME/bin/gtnh" ]] || install -m 0755 "$SELF" "$GTNH_HOME/bin/gtnh"
   ln -sf "$GTNH_HOME/bin/gtnh" /usr/local/bin/gtnh
   [[ -f $CONF_FILE ]] || write_default_conf
@@ -1910,6 +1968,7 @@ setup_web_user() {
   install -d -o root -g "$GTNH_USER" -m 2770 "$STATE/upload"
   install -d -o "$WEB_USER" -g "$GTNH_USER" -m 2770 "$STATE/prism"   # Prism client pack: cache, build, settings
   install -d -o "$GTNH_USER" -g "$GTNH_USER" -m 2770 "$BACKUP_DIR"   # dashboard admins may delete backups
+  install -d -o root -g root -m 0755 "$HOOKS_DIR"
   if [[ -f /etc/gtnh/jvm-custom.args && ! -e $OVERLAY/jvm-custom.args ]]; then
     mv /etc/gtnh/jvm-custom.args "$OVERLAY/jvm-custom.args"
   fi
@@ -1936,6 +1995,10 @@ fix_perms() {
   # the panel owns the Prism client pack (build_instance chowns all of state/)
   if [[ -d $STATE/prism ]] && id "$WEB_USER" >/dev/null 2>&1; then
     chown -R "$WEB_USER:$GTNH_USER" "$STATE/prism"; chmod -R u+rwX,g+rwX,o-rwx "$STATE/prism"
+  fi
+  # panel uploads pass through here: root keeps the directory, the group may only add files
+  if [[ -d $STATE/upload && ! -L $STATE/upload ]]; then
+    chown root:"$GTNH_USER" "$STATE/upload"; chmod 2770 "$STATE/upload"
   fi
 }
 
@@ -1975,7 +2038,7 @@ menu_config() {
       set) f=$(wt --inputbox "$(_t 'File (e.g. config/GregTech/GregTech.cfg):')" 10 76) && k=$(wt --inputbox "$(_t 'Key:')" 10 76) \
              && v=$(wt --inputbox "$(_t 'Value:')" 10 76) && run_sub config set "$f" "$k" "$v" ;;
       list) run_sub config list ;;
-      props) "${EDITOR:-nano}" "$SERVER_DIR/server.properties"; chown "$GTNH_USER:" "$SERVER_DIR/server.properties" ;;
+      props) "${EDITOR:-nano}" "$SERVER_DIR/server.properties"; chown -h "$GTNH_USER:" "$SERVER_DIR/server.properties" ;;
     esac
   done
 }
@@ -2209,7 +2272,7 @@ PL_MSG+=(
   ['Creating backup → %s']='Tworzę backup → %s'
   ['tar failed (%s).']='tar zakończył się błędem (%s).'
   ['Backup ready: %s']='Backup gotowy: %s'
-  ['Backup hook: %s']='Hook backupu: %s'
+  ['Running the backup hook (BACKUP_HOOK)…']='Uruchamiam hook backupu (BACKUP_HOOK)…'
   ['BACKUP_HOOK failed']='BACKUP_HOOK zakończył się błędem'
   ['Removed old backup %s']='Usunięto stary backup %s'
   ['Backup not found: %s']='Nie znaleziono backupu: %s'
@@ -2385,7 +2448,7 @@ PL_MSG+=(
   ['src/%s does not look like HTML']='src/%s nie wygląda na HTML'
   ['src/%s has bash syntax errors']='src/%s ma błędy składni basha'
   ['src/%s has Python syntax errors']='src/%s ma błędy składni Pythona'
-  ['No release public key (SIGN_PUBKEY in %s). Unsigned channel: gtnh self-update --channel main']='Brak klucza publicznego wydań (SIGN_PUBKEY w %s). Kanał bez podpisów: gtnh self-update --channel main'
+  ['This build has no release public key (SIGN_PUBKEY). Unsigned channel: gtnh self-update --channel main']='Ta wersja nie ma klucza publicznego wydań (SIGN_PUBKEY). Kanał bez podpisów: gtnh self-update --channel main'
   ['Release repository unknown — set GTNH_REPO=owner/name in %s.']='Nie znam repozytorium wydań — ustaw GTNH_REPO=właściciel/nazwa w %s.'
   ['minisign is missing (apt install minisign).']='Brak minisign (apt install minisign).'
   ['Downloading gtnh release (%s)…']='Pobieram wydanie gtnh (%s)…'
@@ -2464,7 +2527,6 @@ PL_MSG+=(
   ['HEAP %s is more than this machine can give (RAM %s MB, leave at least 1 GB for the system).']='HEAP %s to więcej, niż ta maszyna może dać (RAM %s MB, zostaw co najmniej 1 GB dla systemu).'
   ['auto or a size such as 10G or 10240M']='auto lub rozmiar, np. 10G albo 10240M'
   ['seconds, 10 or more']='sekundy, 10 lub więcej'
-  ['a number, 0 or more']='liczba, 0 lub więcej'
   ['a number, 1 or more']='liczba, 1 lub więcej'
   ['seconds separated by spaces, e.g. "300 60 10"']='sekundy rozdzielone spacjami, np. "300 60 10"'
   ['an absolute path or empty']='ścieżka bezwzględna albo pusto'
@@ -2482,6 +2544,20 @@ PL_MSG+=(
   ['%s is not in the pack (created by a mod or by you).']='%s nie ma w paczce (utworzył go mod albo Ty).'
   ['No config baseline yet — copied the whole config/ as a precaution: %s']='Brak punktu odniesienia configów — na wszelki wypadek skopiowano cały config/: %s'
   ['Usage: gtnh logs [-f | --file | -n LINES]']='Użycie: gtnh logs [-f | --file | -n LINIE]'
+  ['Refusing to write through a symlinked directory: %s']='Odmowa zapisu przez katalog będący dowiązaniem symbolicznym: %s'
+  ['Cannot write %s']='Nie można zapisać %s'
+  ['Invalid content in %s.']='Nieprawidłowa zawartość w %s.'
+  ['Refusing to write through a symlink: %s']='Odmowa zapisu przez dowiązanie symboliczne: %s'
+  ['config-set: refusing %s (outside the server directory or a symlink)']='config-set: odrzucono %s (poza katalogiem serwera albo dowiązanie symboliczne)'
+  ['config-set: ignoring %s (only files under config/ or server.properties)']='config-set: pominięto %s (dozwolone tylko pliki w config/ i server.properties)'
+  ['A pattern must not start with -: %s']='Wzorzec nie może zaczynać się od -: %s'
+  ['overlay/hooks/post-build.d is ignored (anyone in group gtnh could write it). Move hooks to %s.']='overlay/hooks/post-build.d jest pomijany (każdy w grupie gtnh może tam pisać). Przenieś hooki do %s.'
+  ['Hook %s skipped: it must be owned by root and not writable by group/others.']='Pominięto hook %s: musi należeć do roota i nie może być zapisywalny dla grupy/innych.'
+  ['The backup has invalid version metadata.']='Kopia ma nieprawidłowe metadane wersji.'
+  ['Invalid file name: %s']='Nieprawidłowa nazwa pliku: %s'
+  ['Download failed: %s']='Pobieranie nie powiodło się: %s'
+  ['an IP address, e.g. 0.0.0.0 or 127.0.0.1']='adres IP, np. 0.0.0.0 lub 127.0.0.1'
+  ['No such key: %s']='Nie ma takiego klucza: %s'
 )
 
 # Sourcing (unit tests) only defines the functions.

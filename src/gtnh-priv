@@ -26,8 +26,8 @@ SET_KEYS=" JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS 
 
 RE_BACKUP='^gtnh-[0-9]{8}-[0-9]{6}-[0-9A-Za-z.-]+-[a-z][a-z0-9]*\.tar\.zst$'
 RE_VERSION='^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.-]+)?$'
-RE_SPEC='^[A-Za-z0-9 ,:*./~-]{1,64}$'
-RE_PATTERN='^[]A-Za-z0-9._*?+[-]{1,128}$'
+RE_SPEC='^[A-Za-z0-9*][A-Za-z0-9 ,:*./~-]{0,63}$'
+RE_PATTERN='^[][A-Za-z0-9*?][]A-Za-z0-9._*?+[-]{0,127}$'
 RE_JAR='^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}\.jar$'
 
 refuse() {
@@ -119,13 +119,15 @@ ARGV=("$@")
 if [[ ${1:-} == --run ]]; then
   # Second stage, started by systemd-run below: re-validate, then execute.
   [[ $EUID -eq 0 ]] || refuse "must run as root"
+  # Only systemd-run may start this stage: sudo would skip the audit log and the unit.
+  [[ -n ${INVOCATION_ID:-} && -z ${SUDO_UID:-} ]] || refuse "--run is internal"
   shift; ARGV=("$@"); ARGS=("$@"); validate
   STAGE=""
   if [[ ${ARGS[0]} == mods && ${ARGS[1]} == add ]]; then
     stage_upload "${ARGS[2]}"
     trap 'rm -rf -- "$STAGE"' EXIT
     rc=0; "$GTNH" "${RUN[@]}" || rc=$?
-    rm -f -- "${ARGS[2]}"
+    [[ -f ${ARGS[2]} && ! -L ${ARGS[2]} ]] && rm -f -- "${ARGS[2]}"
     exit "$rc"
   fi
   exec "$GTNH" "${RUN[@]}"

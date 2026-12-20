@@ -108,6 +108,7 @@ EOF
 
 # ------------------------------------------------------------- config-set ---
 @test "cfg: Forge config typed keys, including quoted names" {
+  SERVER_DIR=$TMP
   f="$TMP/x.cfg"
   cat > "$f" <<'EOF'
 general {
@@ -125,6 +126,7 @@ EOF
   grep -qx '    S:other=keep' "$f"
 }
 @test "cfg: properties file, special characters kept verbatim" {
+  SERVER_DIR=$TMP
   f="$TMP/server.properties"
   printf '#comment=x\nmotd=old\nview-distance = 10\n' > "$f"
   cfg_apply_one "$f" motd 'A & B \ C / D'
@@ -134,6 +136,7 @@ EOF
   grep -qx '#comment=x' "$f"
 }
 @test "cfg: missing key leaves the file unchanged and returns 3" {
+  SERVER_DIR=$TMP
   f="$TMP/server.properties"; printf 'a=1\n' > "$f"
   run cfg_apply_one "$f" nope 2
   [ "$status" -eq 3 ]
@@ -270,7 +273,7 @@ EOF
 }
 @test "set: sane values pass" {
   mem_total_mb() { echo 12288; }
-  for kv in "HEAP auto" "HEAP 10G" "HEAP 8192M" "GC zgc" "BACKUP_KEEP 0" "WEB_PORT 8443" \
+  for kv in "HEAP auto" "HEAP 10G" "HEAP 8192M" "GC zgc" "BACKUP_KEEP 1" "WEB_PORT 8443" \
             "JAVA_VERSION 21" "JAVA_VERSION auto" "JVM_MODE tuned" "GTNH_LANG en" "RESTART_WARN 300 60 10" "BACKUP_DIR /srv/b"; do
     conf_validate ${kv%% *} "${kv#* }" || { echo "refused: $kv"; return 1; }
   done
@@ -290,7 +293,7 @@ EOF
   SERVER_DIR=$TMP; GTNH_USER=$(id -un); running() { return 1; }
   printf 'max-players=20\nmotd=hi\n' > "$TMP/server.properties"
   run cmd_prop get max.players
-  [ -z "$output" ]
+  [ "$status" -ne 0 ]; [[ $output != *20* ]]
   run cmd_prop set view-distance abc
   [ "$status" -ne 0 ]
   cmd_prop set max-players 5 >/dev/null

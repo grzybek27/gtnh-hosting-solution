@@ -1508,7 +1508,7 @@ async function loginClientBox() {
     const r = await fetch("/client/info", {cache: "no-store"});
     if (!r.ok) { box.hidden = true; return; }
     const i = await r.json(), url = new URL(i.url, location.href).href;
-    box.innerHTML = `<div class="row" style="justify-content:space-between;gap:12px"><div><b>${T("Paczka klienta")}</b><div class="faint" style="font-size:13px">${esc(i.name)} · GTNH ${esc(i.version)}</div></div><a class="btn pri" href="${esc(i.url)}" download>${ico("down")}${T("Pobierz")}</a></div>
+    box.innerHTML = `<div class="row" style="justify-content:space-between;gap:12px"><div><b>${T("Paczka klienta")}</b><div class="faint" style="font-size:13px">${esc(i.name)}${i.name.includes(i.version) ? "" : ` · GTNH ${esc(i.version)}`}</div></div><a class="btn pri" href="${esc(i.url)}" download>${ico("down")}${T("Pobierz")}</a></div>
       <ol class="dim" style="margin:0;padding-left:18px;font-size:13.5px;display:grid;gap:4px"><li>${T("Zainstaluj Prism Launcher (prismlauncher.org).")}</li><li>${T("Dodaj instancję → Importuj → wklej link albo wskaż pobrany plik.")}</li><li>${T("Uruchom. Mody pobiorą się same i będą aktualizowane przy każdym starcie.")}</li></ol>
       <div class="row" style="gap:6px"><input readonly value="${esc(url)}" class="mono" style="font-size:12px;flex:1" onclick="this.select()"></div>`;
     box.hidden = false;

@@ -730,5 +730,43 @@ class PrismTests(unittest.TestCase):
                 web.prism_validate(bad, old)
 
 
+# ------------------------------------------------- nieczytelne pliki ---
+class UnreadableConfigTests(unittest.TestCase):
+    """spark zapisuje config.json z prawami 0600: jeden taki plik nie może psuć strony Mody."""
+
+    def setUp(self):
+        self.ver = "9.9.9"
+        cfg = os.path.join(HOME, "server", "config")
+        shutil.rmtree(cfg, ignore_errors=True)
+        os.makedirs(os.path.join(cfg, "spark"))
+        for rel, data in (("spark/config.json", "{}"), ("ok.cfg", "a=1\n")):
+            with open(os.path.join(cfg, rel), "w") as f:
+                f.write(data)
+        with open(os.path.join(HOME, "state", "version"), "w") as f:
+            f.write(self.ver)
+        with open(os.path.join(HOME, "state", "config-baseline.sha256"), "w") as f:
+            f.write(f"{'0' * 64}  ./config/spark/config.json\n{'0' * 64}  ./config/ok.cfg\n")
+        self.secret = os.path.join(cfg, "spark", "config.json")
+
+    def fake_open(self, path, *a, **k):
+        if os.path.abspath(path) == os.path.abspath(self.secret):
+            raise PermissionError(13, "Permission denied", path)
+        return open(path, *a, **k)
+
+    def test_configs_data_skips_unreadable(self):
+        with mock.patch.object(web, "open", side_effect=self.fake_open, create=True):
+            d = web.configs_data()
+        by = {c["path"]: c for c in d["changed"]}
+        self.assertTrue(by["config/spark/config.json"].get("unreadable"))
+        self.assertIn("config/ok.cfg", by)
+        self.assertNotIn("unreadable", by["config/ok.cfg"])
+
+    def test_sha_strict(self):
+        with mock.patch.object(web, "open", side_effect=self.fake_open, create=True):
+            self.assertIsNone(web._sha(self.secret, False))
+            with self.assertRaises(PermissionError):
+                web._sha(self.secret)
+
+
 if __name__ == "__main__":
     unittest.main()

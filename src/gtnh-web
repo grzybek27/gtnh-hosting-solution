@@ -660,12 +660,18 @@ def mods_data():
 
 # --------------------------------------------------- configi manualne -------
 # "Manualny" config = kopia w overlay/config. Nakłada się po każdej aktualizacji.
-def _sha(path):
-    import hashlib
+def _sha(path, strict=True):
+    """sha256 pliku. strict=False: None zamiast wyjątku, gdy pliku nie da się przeczytać
+    (np. spark zapisuje config.json z prawami 0600), żeby jeden plik nie psuł całej listy."""
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 16), b""):
-            h.update(chunk)
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 16), b""):
+                h.update(chunk)
+    except OSError:
+        if strict:
+            raise
+        return None
     return h.hexdigest()
 
 
@@ -684,9 +690,14 @@ def configs_data():
             p = os.path.join(base, f)
             rel = "config/" + os.path.relpath(p, os.path.join(ovl, "config")).replace(os.sep, "/")
             s = os.path.join(srv, rel)
-            manual.append({"path": rel, "size": os.path.getsize(p), "mtime": int(os.path.getmtime(p)),
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            hs, hp = (_sha(s, False) if os.path.isfile(s) else ""), _sha(p, False)
+            manual.append({"path": rel, "size": st.st_size, "mtime": int(st.st_mtime),
                            "in_pack": bool(pack_cfg) and os.path.isfile(os.path.join(pack_cfg, rel[7:])),
-                           "synced": os.path.isfile(s) and _sha(s) == _sha(p)})
+                           "synced": bool(hs) and hs == hp, "unreadable": hs is None or hp is None})
     manual.sort(key=lambda m: m["path"].lower())
     # Zmienione na serwerze od pierwszego startu tej wersji (jak `gtnh config changes`).
     changed, base = [], {}
@@ -698,10 +709,16 @@ def configs_data():
             for f in files:
                 p = os.path.join(b, f)
                 rel = os.path.relpath(p, srv).replace(os.sep, "/")
-                if _ignored(rel) or base.get(rel) == _sha(p):
+                if _ignored(rel):
+                    continue
+                h = _sha(p, False)
+                if h is None:  # nieczytelny dla panelu: pokaż, ale nie zgaduj, czy się zmienił
+                    changed.append({"path": rel, "new": rel not in base, "unreadable": True})
+                    continue
+                if base.get(rel) == h:
                     continue
                 o = os.path.join(ovl, rel)
-                if os.path.isfile(o) and _sha(o) == _sha(p):
+                if os.path.isfile(o) and _sha(o, False) == h:
                     continue
                 changed.append({"path": rel, "new": rel not in base})
     changed.sort(key=lambda m: m["path"].lower())
@@ -1272,7 +1289,11 @@ def prism_build(log, host=""):
         for a, p in sorted(files.items()):
             dst = os.path.join(snap, *a.split("/"))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copyfile(p, dst)
+            try:
+                shutil.copyfile(p, dst)
+            except OSError as err:
+                log(f"! Pomijam {a}: {err.strerror or err}")
+                continue
             fmap[a] = ["f", a, os.path.getsize(dst)]
             idx.append((a, _sha(dst)))
             total += os.path.getsize(dst)
@@ -1387,7 +1408,13 @@ def prism_status(admin, host=""):
     if not admin:
         return res
     keys = prism_pack_keys(ver, s["java"]) if ver else {}
-    extras = {d: [{"name": rel, "size_kb": os.path.getsize(p) // 1024,
+    def kb(p):
+        try:
+            return os.path.getsize(p) // 1024
+        except OSError:
+            return 0
+
+    extras = {d: [{"name": rel, "size_kb": kb(p),
                    "replaces": keys.get(mod_key(rel)) if d == "mods" and rel.endswith(".jar") else None}
                   for rel, p in _walk(client_path(d))] for d in CLIENT_DIRS}
     res.update(settings=s, defaults=prism_defaults(host), extras=extras,

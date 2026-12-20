@@ -278,6 +278,19 @@ Defaults:
 - **World:** pre-generating terrain around spawn significantly reduces lag during exploration.
 - **Host shutdown:** the installer sets `startup: down=300` on the container, giving it 5 minutes to save the world when Proxmox restarts before the container is killed.
 
+### Finding lag (spark)
+
+GTNH 2.9.3 and newer ship the spark profiler (sparkNH). The server must be running:
+
+```bash
+gtnh profile health        # TPS, tick times, CPU, memory, disk
+gtnh profile 120           # profile for 120 s (10–1800, default 60) and print the spark.lucko.me link
+gtnh profile 120 --local   # keep the result on the server (server/spark/dumps/*.sparkprofile)
+gtnh profile cancel        # stop a running profiler
+```
+
+Players can keep playing while it runs. Without `--local`, spark uploads the profile to spark.lucko.me. The link is unlisted, but anyone who has it can open it. A local `.sparkprofile` file can be opened later by uploading it at spark.lucko.me.
+
 ## Settings
 
 The file is `/etc/gtnh/gtnh.conf`. Change it with `gtnh set KEY value` or via menu → Settings. The most important keys:

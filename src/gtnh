@@ -1191,6 +1191,7 @@ cmd_update() {
     info "$(_t 'The first start after the update confirms block ID changes automatically (fml.queryResult=confirm).')"
   fi
   prune_releases
+  rm -f "$STATE/autoupdate-failed"   # an admin (or the night run) has taken over
   ok "$(_t 'GTNH %s installed.' "${cur:+$cur → }$final")"
   if (( ! nostart )) && { (( was )) || [[ -z $cur ]]; }; then server_start; fi
   return 0
@@ -1281,6 +1282,65 @@ cmd_console() {
     printf '%s\n' "${line#/}" > "$FIFO"
   done
   kill $jp 2>/dev/null || true
+}
+
+# Lag profile with spark (sparkNH ships with GTNH 2.9.3+). By default spark
+# uploads the result to spark.lucko.me and prints a link; --local keeps it on disk.
+cmd_profile() {
+  local secs=60 local_only=0 what=profile
+  while (( $# )); do
+    case $1 in
+      --local) local_only=1 ;;
+      health|tps) what=health ;;
+      stop|cancel) what=cancel ;;
+      *) [[ $1 =~ ^[0-9]{1,4}$ ]] && (( $1 >= 10 && $1 <= 1800 )) \
+           || die "$(_t 'Usage: gtnh profile [SECONDS 10-1800] [--local] | health | cancel')"
+         secs=$1 ;;
+    esac; shift
+  done
+  running || die "$(_t 'Server is not running.')"
+  compgen -G "$SERVER_DIR/mods/*[sS]park*.jar" >/dev/null \
+    || die "$(_t 'spark is not installed. It ships with GTNH 2.9.3 and newer; on older packs add sparkNH with gtnh mods add.')"
+  j_init
+  case $what in
+    health)
+      send_cmd "spark health"
+      local h="" end=$((SECONDS + 30))
+      while (( SECONDS < end )); do
+        j_read; h+=$J_NEW$'\n'
+        grep -q 'Disk usage' <<<"$h" && { sleep 2; j_read; h+=$J_NEW$'\n'; break; }
+        sleep 1
+      done
+      # the report comes from spark's own threads: "[time] [spark-…/INFO]: text"
+      sed -nE '/\[spark[^]]*\]: /{s/^.*\[spark[^]]*\]: ?//; /^[[:space:]]*$/d; p}' <<<"$h"
+      return 0 ;;
+    cancel)
+      send_cmd "spark profiler cancel"; sleep 2; j_read
+      printf '%s\n' "$J_NEW" | grep -iE 'profil' || true; return 0 ;;
+  esac
+  local flags="--timeout $secs"; (( local_only )) && flags+=" --save-to-file"
+  (( local_only )) || info "$(_t 'The result is uploaded to spark.lucko.me (an unlisted link anyone with it can open). Keep it on the server instead: --local')"
+  send_cmd "spark profiler start $flags"
+  info "$(_t 'Profiling for %s s… (players can keep playing)' "$secs")"
+  local prof_log="" rc=0 end=$((SECONDS + secs + 120))
+  while (( SECONDS < end )); do
+    j_read; prof_log+=$J_NEW$'\n'
+    grep -qE '[Aa]lready (running|active)' <<<"$prof_log" && die "$(_t 'A profiler is already running. Stop it: gtnh profile cancel')"
+    grep -qE 'https://spark\.lucko\.me/[A-Za-z0-9]+|written to|saved to|[Ff]ailed|[Ee]rror' <<<"$prof_log" && break
+    running || { rc=2; break; }
+    sleep 2
+  done
+  (( rc == 0 )) || die "$(_t 'Server stopped during profiling.')"
+  local url file
+  url=$(grep -oE 'https://spark\.lucko\.me/[A-Za-z0-9]+' <<<"$prof_log" | tail -n1 || true)
+  file=$(grep -oE '(written|saved) to:? .*' <<<"$prof_log" | sed -E 's/^(written|saved) to:? //' | tail -n1 || true)
+  if [[ -n $url ]]; then ok "$(_t 'Profile: %s' "$url")"
+  elif [[ -n $file ]]; then ok "$(_t 'Profile saved: %s' "$file")"
+  else
+    warn "$(_t 'spark did not report a result. Last lines:')"
+    grep -iE 'spark|⚡|profil' <<<"$prof_log" | tail -n 10 >&2 || true
+    return 1
+  fi
 }
 
 cmd_cmd() {
@@ -2217,6 +2277,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   status | doctor              stan serwera / diagnostyka
   start | stop [--now] | restart [--now]
   console                      konsola na żywo   ·  cmd <komenda>   pojedyncza komenda
+  profile [SEKUNDY] [--local] | health   profil lagów spark (link albo plik)
   logs [-f | -n N | --file]
 
   check                        sprawdź aktualizacje (GTNH, Java, gtnh)
@@ -2247,6 +2308,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   status | doctor              server status / diagnostics
   start | stop [--now] | restart [--now]
   console                      live console   ·  cmd <command>   single command
+  profile [SECONDS] [--local] | health   lag profile with spark (link or file)
   logs [-f | -n N | --file]
 
   check                        check for updates (GTNH, Java, gtnh)
@@ -2287,6 +2349,7 @@ main() {
     restart) cmd_restart "$@" ;;
     console) cmd_console ;;
     cmd|send) cmd_cmd "$@" ;;
+    profile|spark) cmd_profile "$@" ;;
     logs|log) cmd_logs "$@" ;;
     check) cmd_check ;;
     update|upgrade) cmd_update "$@" ;;
@@ -2671,6 +2734,15 @@ PL_MSG+=(
   ['Download failed: %s']='Pobieranie nie powiodło się: %s'
   ['an IP address, e.g. 0.0.0.0 or 127.0.0.1']='adres IP, np. 0.0.0.0 lub 127.0.0.1'
   ['No such key: %s']='Nie ma takiego klucza: %s'
+  ['Usage: gtnh profile [SECONDS 10-1800] [--local] | health | cancel']='Użycie: gtnh profile [SEKUNDY 10-1800] [--local] | health | cancel'
+  ['spark is not installed. It ships with GTNH 2.9.3 and newer; on older packs add sparkNH with gtnh mods add.']='spark nie jest zainstalowany. Jest w GTNH 2.9.3 i nowszych; na starszych paczkach dodaj sparkNH przez gtnh mods add.'
+  ['The result is uploaded to spark.lucko.me (an unlisted link anyone with it can open). Keep it on the server instead: --local']='Wynik trafi na spark.lucko.me (niepubliczny link, otworzy go każdy, kto go ma). Aby zostawić go na serwerze: --local'
+  ['A profiler is already running. Stop it: gtnh profile cancel']='Profiler już działa. Zatrzymaj go: gtnh profile cancel'
+  ['Profiling for %s s… (players can keep playing)']='Profilowanie przez %s s… (gracze mogą grać dalej)'
+  ['Server stopped during profiling.']='Serwer zatrzymał się podczas profilowania.'
+  ['Profile: %s']='Profil: %s'
+  ['Profile saved: %s']='Profil zapisany: %s'
+  ['spark did not report a result. Last lines:']='spark nie zgłosił wyniku. Ostatnie linie:'
   ['Automatic update: nothing installed yet.']='Automatyczna aktualizacja: nic jeszcze nie zainstalowano.'
   ['Automatic update skipped: the server is not running.']='Automatyczna aktualizacja pominięta: serwer nie działa.'
   ['GTNH %s is available, but a new version line migrates the world: update by hand (gtnh update --dry-run, then gtnh update).']='Dostępne jest GTNH %s, ale nowa linia wersji migruje świat: zaktualizuj ręcznie (gtnh update --dry-run, potem gtnh update).'

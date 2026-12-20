@@ -280,6 +280,19 @@ Pełną linię uruchomienia pokazuje `gtnh jvm`. Własne flagi dodasz przez `gtn
 - **Świat:** pre-generacja terenu wokół spawnu znacząco zmniejsza lagi przy eksploracji.
 - **Wyłączanie hosta:** instalator ustawia kontenerowi `startup: down=300`, czyli 5 minut na zapis świata przy restarcie Proxmoxa, zanim kontener zostanie zabity.
 
+### Szukanie lagów (spark)
+
+GTNH 2.9.3 i nowsze zawierają profiler spark (sparkNH). Serwer musi działać:
+
+```bash
+gtnh profile health        # TPS, czasy ticków, CPU, pamięć, dysk
+gtnh profile 120           # profil przez 120 s (10–1800, domyślnie 60) i link spark.lucko.me
+gtnh profile 120 --local   # wynik zostaje na serwerze (server/spark/dumps/*.sparkprofile)
+gtnh profile cancel        # zatrzymaj działający profiler
+```
+
+Gracze mogą w tym czasie grać. Bez `--local` spark wysyła profil na spark.lucko.me. Link jest niepubliczny, ale otworzy go każdy, kto go ma. Lokalny plik `.sparkprofile` można później otworzyć, wgrywając go na spark.lucko.me.
+
 ## Ustawienia
 
 Plik `/etc/gtnh/gtnh.conf`. Zmieniasz go przez `gtnh set KLUCZ wartość` albo przez menu → Ustawienia. Najważniejsze klucze:

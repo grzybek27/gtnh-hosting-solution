@@ -278,3 +278,47 @@ status_stubs() {  # <ActiveState> <SubState>
   [ "$status" -eq 1 ]
   [[ $output == *"Nieznane polecenie: no-such-command"* ]]
 }
+
+# spark profile: fake console that answers one chunk per j_read
+prof_setup() {
+  SERVER_DIR=$TMP/srv; mkdir -p "$SERVER_DIR/mods"
+  running() { return 0; }
+  j_init() { :; }
+  send_cmd() { echo "SENT $*" >> "$TMP/sent"; }
+  sleep() { :; }
+  CHUNKS=("$@"); CI=0
+  j_read() { J_NEW=${CHUNKS[$CI]:-}; CI=$((CI + 1)); }
+}
+
+@test "profile: needs spark in the mods folder" {
+  prof_setup
+  run cmd_profile 30
+  [ "$status" -ne 0 ]
+  [[ $output == *spark* ]]
+}
+
+@test "profile: starts spark with the timeout and prints the link" {
+  prof_setup "[Server thread/INFO] [spark]: [⚡] Starting a new profiler" "" \
+             "[⚡] Profiler stopped & upload complete!" "[⚡] https://spark.lucko.me/AbC123xyz"
+  : > "$SERVER_DIR/mods/sparkNH-1.0.5.jar"
+  run cmd_profile 30
+  [ "$status" -eq 0 ]
+  grep -qx 'SENT spark profiler start --timeout 30' "$TMP/sent"
+  [[ $output == *"https://spark.lucko.me/AbC123xyz"* ]]
+}
+
+@test "profile: --local saves to a file; bad input and a running profiler are refused" {
+  prof_setup "[⚡] Data has been written to: /opt/gtnh/server/config/spark/profile.sparkprofile"
+  : > "$SERVER_DIR/mods/sparkNH-1.0.5.jar"
+  run cmd_profile --local 20
+  [ "$status" -eq 0 ]
+  grep -q -- '--timeout 20 --save-to-file' "$TMP/sent"
+  [[ $output == *"config/spark/profile.sparkprofile"* ]]
+  run cmd_profile 5
+  [ "$status" -ne 0 ]
+  prof_setup "[⚡] A profiler is already running!"
+  : > "$SERVER_DIR/mods/sparkNH-1.0.5.jar"
+  run cmd_profile 30
+  [ "$status" -ne 0 ]
+  [[ $output == *cancel* ]]
+}

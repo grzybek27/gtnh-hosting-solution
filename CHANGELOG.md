@@ -8,6 +8,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - GTNH beta channel: `gtnh update beta`, or `PACK_CHANNEL=beta` to follow betas and release candidates of the next version; explicit pre-release versions are found under `ServerPacks/betas/`.
 - Nightly automatic GTNH update (`gtnh schedule update`), opt-in: same version line only, rolls back to the pre-update backup if the new version does not start.
 - Panel: release channel setting (Configuration → Server → GTNH updates); client packs for betas and RCs.
+- `gtnh profile [SECONDS] [--local] | health | cancel`: lag profile and health report with spark (GTNH 2.9.3+).
 
 ### Security
 - Root never follows symlinks or runs code from the group-writable trees (`overlay/`, `server/`, `state/`); files there are written atomically through private temp files.

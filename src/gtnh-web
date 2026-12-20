@@ -197,6 +197,8 @@ MSG_EN = {
     'zły JSON': 'bad JSON',
     'zły format': 'bad format',
     'zły login lub hasło': 'wrong login or password',
+    'czas profilowania: 10–600 s': 'profiling time: 10–600 s',
+    'nie udało się zatrzymać profilowania': 'could not stop the profiler',
     'brak kont — utwórz je: gtnh web user add <login>': 'no accounts — create one: gtnh web user add <login>',
 }
 MSG_EN_RE = [
@@ -1726,7 +1728,27 @@ ACTIONS = {
     "rebuild": ("Przebudowa serwera", lambda a: ["-y", "rebuild"]),
     "doctor": ("Diagnostyka", lambda a: ["doctor"]),
     "cleanup": ("Sprzątanie", lambda a: ["-y", "cleanup"]),
+    "profile-health": ("Raport zdrowia (spark)", lambda a: ["profile", "health"]),
+    # arg: "<sekundy>" albo "<sekundy>:upload" — bez :upload profil zostaje na serwerze (--local)
+    "profile": ("Profilowanie (spark)", lambda a: ["profile", a.split(":")[0], *([] if a.endswith(":upload") else ["--local"])]),
 }
+PROFILE_ARG = re.compile(r"^([1-9][0-9]{1,2})(:upload)?$")
+
+
+def spark_dumps():
+    d = os.path.join(CONF["SERVER_DIR"], "spark", "dumps")
+    out = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(d, n)
+        if n.endswith(".sparkprofile") and os.path.isfile(p) and not os.path.islink(p):
+            st = os.stat(p)
+            out.append({"name": n, "size_kb": st.st_size // 1024, "mtime": int(st.st_mtime),
+                        "path": os.path.relpath(p, ROOT).replace(os.sep, "/")})
+    return sorted(out, key=lambda x: x["mtime"], reverse=True)[:20]
 
 
 # -------------------------------------------------------------------- auth ---
@@ -2004,8 +2026,9 @@ PERMS = {
     "api_get_subackups_download": "admin", "api_get_logfile": "viewer",
     "api_get_users": "admin", "api_get_audit": "admin",
     "api_get_prism": "viewer", "api_get_prism_download": "viewer",
+    "api_get_profile": "admin", "api_post_profile_cancel": "operator",
 }
-OPERATOR_ACTIONS = {"start", "stop", "restart", "stop-now", "restart-now", "backup", "check", "doctor"}
+OPERATOR_ACTIONS = {"start", "stop", "restart", "stop-now", "restart-now", "backup", "check", "doctor", "profile-health"}
 
 
 # -------------------------------------------------------------------- http ---
@@ -2335,6 +2358,11 @@ class Handler(BaseHTTPRequestHandler):
             su_backup_path(arg)
         if a == "update" and arg and not VERSION_RE.match(arg):
             raise ApiError(400, "nieprawidłowa wersja")
+        if a == "profile":
+            m = PROFILE_ARG.match(arg or "60")
+            if not m or not 10 <= int(m.group(1)) <= 600:
+                raise ApiError(400, "czas profilowania: 10–600 s")
+            arg = arg or "60"
         label, build = ACTIONS[a]
         if not JOB.start(a, label, build(arg)):
             raise ApiError(409, f"trwa już operacja: {JOB.label}")
@@ -2437,6 +2465,16 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True})
 
     # --- schedule
+    def api_get_profile(self, q):
+        return self._send(200, {"dumps": spark_dumps()})
+
+    def api_post_profile_cancel(self, q):
+        self._body()
+        rc, out = gtnh("profile", "cancel")
+        if rc:
+            raise ApiError(400, gtnh_msg(out) or "nie udało się zatrzymać profilowania")
+        return self._send(200, {"ok": True, "msg": gtnh_msg(out)})
+
     def api_get_schedule(self, q):
         return self._send(200, {"backup": timer_info("backup"), "restart": timer_info("restart"),
                                 "update": autoupdate_info()})

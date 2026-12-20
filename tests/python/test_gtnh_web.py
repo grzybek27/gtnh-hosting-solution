@@ -257,6 +257,7 @@ EXPECTED_ROLE = {
     "api_get_configs": "admin", "api_get_configs_search": "admin", "api_post_configs": "admin",
     "api_post_subackups_config": "admin", "api_get_subackups_download": "admin", "api_post_subackups_delete": "admin",
     "api_get_prism": "viewer", "api_get_prism_download": "viewer",
+    "api_get_profile": "admin", "api_post_profile_cancel": "operator",
     "api_post_prism": "admin", "api_put_prism_upload": "admin",
 }
 
@@ -884,6 +885,17 @@ class QaRound2Tests(unittest.TestCase):
         self.assertEqual(i["last"], {"at": "2026-12-20 04:03", "ok": False, "status": 3})
         self.assertEqual(i["failed"], "2.9.4")
         self.assertEqual(i["log"], [])
+
+    def test_profile_args(self):
+        build = web.ACTIONS["profile"][1]
+        self.assertEqual(build("60"), ["profile", "60", "--local"])        # domyślnie zostaje na serwerze
+        self.assertEqual(build("120:upload"), ["profile", "120"])
+        self.assertEqual(web.ACTIONS["profile-health"][1](""), ["profile", "health"])
+        self.assertIn("profile-health", web.OPERATOR_ACTIONS)
+        self.assertNotIn("profile", web.OPERATOR_ACTIONS)
+        for bad in ("5", "601", "60;rm", "60:local", "-1", "abc"):
+            m = web.PROFILE_ARG.match(bad)
+            self.assertFalse(m and 10 <= int(m.group(1)) <= 600, bad)
 
     def test_interrupted_job_survives_restart(self):
         with open(web.JOB_FILE, "w", encoding="utf-8") as f:

@@ -127,6 +127,30 @@ Certyfikaty obsługuje proxy, a panel zostaje na HTTP w sieci wewnętrznej.
 
 Bez `WEB_TRUST_PROXY=yes` panel ignoruje nagłówki `X-Forwarded-*`, więc nikt nie może podszyć się pod inny adres IP.
 
+Przekieruj cały host, nie tylko `/api/`. Launchery graczy pobierają paczkę klienta z `/client/` i `/prism/`. Jeśli włączysz publiczne pobieranie paczki, ustaw `WEB_TRUST_PROXY=yes`, żeby limit zapytań liczył prawdziwe IP graczy, a nie adres proxy.
+
+### Paczka klienta dla graczy (Prism Launcher)
+
+Strona **Paczka klienta** w panelu buduje instancję Prism Launchera dla graczy. Składa się z:
+- oficjalnego klienta GTNH w tej samej wersji co serwer;
+- Twoich dodatków tylko dla klienta: modów, configów, resource packów i shaderów.
+
+Dodatki leżą w `overlay/client/` i nigdy nie trafiają na serwer. Mody serwera (`overlay/mods`) nigdy nie trafiają do paczki klienta. Mod potrzebny po obu stronach wgraj na obu stronach. Mod klienta o tej samej nazwie co mod z oficjalnej paczki zastępuje go, np. JourneyMap *unlimited* zamiast *fairplay*.
+
+Jak gracze ją dostają:
+1. Pobierają z panelu mały zip instancji i raz importują go w Prism (*Dodaj instancję → Importuj*).
+2. Przy każdym starcie Prism synchronizuje mody z panelem przez [packwiz](https://packwiz.infra.link/). Dodane, usunięte i podmienione mody oraz aktualizacje GTNH dochodzą same. Własne `options.txt` i lista serwerów graczy zostają.
+3. Ponowny import jest potrzebny tylko wtedy, gdy panel pokaże, że zmieniła się baza instancji. To rzadkie.
+
+Dostęp:
+- zalogowani użytkownicy panelu zawsze mogą pobrać paczkę;
+- link z tokenem działa bez logowania i można go unieważnić;
+- opcjonalny przełącznik dodaje przycisk **Pobierz** na stronie logowania, więc paczkę pobierze każdy, kto otworzy panel.
+
+W *Adres panelu dla graczy* wpisz publiczny adres, którego używają gracze (np. `https://mc.example.pl`). Trafia on do ich instancji.
+
+Zanim włączysz publiczne pobieranie, sprawdź licencje dodanych modów: część autorów nie pozwala na ich rozpowszechnianie.
+
 ### Bezpieczeństwo panelu
 
 - Panel działa jako nieuprzywilejowany użytkownik `gtnh-web` (grupa `gtnh`) w piaskownicy systemd.

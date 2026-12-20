@@ -35,6 +35,7 @@ First public release candidate.
 - Accounts with roles (viewer / operator / admin), PBKDF2 hashes, rate limiting, audit log, PL/EN UI.
 - Runs without root; privileged actions go through the `gtnh-priv` whitelist.
 - Reverse-proxy support (`WEB_TRUST_PROXY`, `WEB_PROXY_FROM`, secure cookies).
+- Client pack for players: a Prism Launcher instance (official GTNH client + client-only additions) kept in sync with packwiz, with optional public download.
 
 ### Project
 - MIT license, CI (ShellCheck, bats, Python tests), weekly canary for external dependencies.

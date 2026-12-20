@@ -1886,6 +1886,7 @@ setup_web_user() {
   command -v sudo >/dev/null || LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo >/dev/null 2>&1 || warn "$(_t 'Failed to install sudo.')"
   install -d -o "$WEB_USER" -g "$GTNH_USER" -m 0700 "$(dirname "$WEB_USERS")"
   install -d -o root -g "$GTNH_USER" -m 2770 "$STATE/upload"
+  install -d -o "$WEB_USER" -g "$GTNH_USER" -m 2770 "$STATE/prism"   # Prism client pack: cache, build, settings
   install -d -o "$GTNH_USER" -g "$GTNH_USER" -m 2770 "$BACKUP_DIR"   # dashboard admins may delete backups
   if [[ -f /etc/gtnh/jvm-custom.args && ! -e $OVERLAY/jvm-custom.args ]]; then
     mv /etc/gtnh/jvm-custom.args "$OVERLAY/jvm-custom.args"
@@ -1910,6 +1911,10 @@ fix_perms() {
     chmod -R u+rwX,g+rwX,o-rwx "$d"
     find "$d" -type d -exec chmod g+s {} +
   done
+  # the panel owns the Prism client pack (build_instance chowns all of state/)
+  if [[ -d $STATE/prism ]] && id "$WEB_USER" >/dev/null 2>&1; then
+    chown -R "$WEB_USER:$GTNH_USER" "$STATE/prism"; chmod -R u+rwX,g+rwX,o-rwx "$STATE/prism"
+  fi
 }
 
 # -------------------------------------------------------------------- menu ---

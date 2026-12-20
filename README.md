@@ -127,6 +127,30 @@ The proxy handles certificates, and the panel stays on HTTP on the internal netw
 
 Without `WEB_TRUST_PROXY=yes` the panel ignores `X-Forwarded-*` headers, so nobody can spoof a different IP address.
 
+Forward the whole host, not only `/api/`. Players' launchers download the client pack from `/client/` and `/prism/`. If you turn on public pack download, set `WEB_TRUST_PROXY=yes` so the rate limit counts real player IPs instead of the proxy's.
+
+### Client pack for players (Prism Launcher)
+
+The **Client pack** page in the panel builds a Prism Launcher instance for your players. It contains:
+- the official GTNH client in the same version as the server;
+- your client-only additions: mods, configs, resource packs and shaders.
+
+Additions live in `overlay/client/` and never reach the server. Server mods (`overlay/mods`) never go into the client pack. If a mod is needed on both sides, upload it on both pages. A client mod with the same name as one in the official pack replaces it, e.g. JourneyMap *unlimited* instead of *fairplay*.
+
+How players get it:
+1. Download the small instance zip from the panel and import it once in Prism (*Add Instance → Import*).
+2. On every launch, Prism syncs the mods with the panel through [packwiz](https://packwiz.infra.link/). Added, removed and replaced mods, and GTNH updates, arrive by themselves. Players' own `options.txt` and server list are kept.
+3. A new import is needed only when the panel says the instance base changed. This is rare.
+
+Access:
+- logged-in panel users can always download the pack;
+- a token link works without login and can be revoked;
+- an optional switch adds a **Download** button to the login page, so anyone who can open the panel can download the pack.
+
+Set *Panel address for players* to the public URL players use (for example `https://mc.example.com`). It is written into their instance.
+
+Before you turn on public download, check the licences of the mods you add: some authors do not allow redistribution.
+
 ### Panel security
 
 - The panel runs as the unprivileged user `gtnh-web` (group `gtnh`) in a systemd sandbox.

@@ -14,7 +14,7 @@
 #  GTNH_ACCEPT_EULA=yes|no, GTNH_START=yes|no, GTNH_BACKUP_TIMER=yes|no.
 # =============================================================================
 set -Eeuo pipefail
-COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/CHANGE_ME/gtnh-proxmox/main}"
+COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main}"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd || true)"
 
 YW=$'\e[33m' GN=$'\e[32m' RD=$'\e[31m' BD=$'\e[1m' CL=$'\e[0m'

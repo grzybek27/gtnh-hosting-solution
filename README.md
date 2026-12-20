@@ -9,7 +9,7 @@ An installer in the style of [Proxmox VE Helper Scripts](https://community-scrip
 On the Proxmox host, as root:
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/CHANGE_ME/gtnh-proxmox/main/ct/gtnh.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main/ct/gtnh.sh)"
 ```
 
 The scripts are built on the [community-scripts](https://github.com/community-scripts/ProxmoxVE) engine (`build.func` from `community-scripts/core`), so they look and behave like any other helper script: the *Default / Advanced / User Defaults* menu, storage, network and container ID selection, saved defaults, and unattended mode.

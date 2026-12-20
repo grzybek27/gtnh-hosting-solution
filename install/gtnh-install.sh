@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Copyright (c) 2021-2026 community-scripts ORG
-# Author: CHANGE_ME
+# Author: grzybek27
 # License: MIT | https://github.com/community-scripts/ProxmoxVE/raw/main/LICENSE
 # Source: https://www.gtnewhorizons.com/
 
@@ -27,7 +27,7 @@ msg_ok "Installed Dependencies"
 # The gtnh manager is a single bash script. It is taken from the repo this
 # installer came from (fork / local mirror), falling back to its home repo.
 msg_info "Installing gtnh manager"
-GTNH_HOME_REPO="https://raw.githubusercontent.com/CHANGE_ME/gtnh-proxmox/main"
+GTNH_HOME_REPO="https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main"
 for GTNH_REPO_RAW in "${GTNH_LOCAL_SRC:+file://$GTNH_LOCAL_SRC}" "${COMMUNITY_SCRIPTS_URL:-}" "$GTNH_HOME_REPO"; do
   [[ -n "$GTNH_REPO_RAW" ]] || continue
   curl -fsSL "${GTNH_REPO_RAW}/src/gtnh" -o /tmp/gtnh 2>/dev/null && bash -n /tmp/gtnh && break

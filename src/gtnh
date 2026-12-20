@@ -27,7 +27,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 # ---------------------------------------------------------------- defaults ---
 GTNH_HOME=/opt/gtnh
 GTNH_USER=gtnh
-REPO_RAW="https://raw.githubusercontent.com/CHANGE_ME/gtnh-proxmox/main"
+REPO_RAW="https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main"
 GTNH_REPO=""               # owner/name on GitHub (empty = taken from REPO_RAW)
 UPDATE_CHANNEL=stable      # stable = signed releases | main = main branch, unsigned
 RELEASE_BASE=""            # testing only: alternative release URL

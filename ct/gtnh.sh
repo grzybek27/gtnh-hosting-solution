@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Standalone repo: fetch install/ + src/ from this repo, not upstream ProxmoxVE.
 # (Drop this line when submitting to community-scripts/ProxmoxVE.)
-export COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/CHANGE_ME/gtnh-proxmox/main}"
+export COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main}"
 _cs_boot="${COMMUNITY_SCRIPTS_CORE_DIR:-$(dirname "${BASH_SOURCE[0]}")/../../core}/core/build.func"
 source "$_cs_boot" 2>/dev/null || source <(curl -fsSL "${COMMUNITY_SCRIPTS_CORE_URL:-https://raw.githubusercontent.com/community-scripts/core/main}/core/build.func")
 # Fallback: a failed download sources an empty stream and still "succeeds", so check
@@ -17,7 +17,7 @@ if ! declare -F build_container >/dev/null; then
   exec bash <(curl -fsSL "${COMMUNITY_SCRIPTS_URL}/misc/gtnh-standalone.sh") "$@"
 fi
 # Copyright (c) 2021-2026 community-scripts ORG
-# Author: CHANGE_ME
+# Author: grzybek27
 # License: MIT | https://github.com/community-scripts/ProxmoxVE/raw/main/LICENSE
 # Source: https://www.gtnewhorizons.com/
 

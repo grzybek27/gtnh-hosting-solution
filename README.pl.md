@@ -9,7 +9,7 @@ Instalator w stylu [Proxmox VE Helper Scripts](https://community-scripts.github.
 Na hoście Proxmox, jako root:
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/CHANGE_ME/gtnh-proxmox/main/ct/gtnh.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main/ct/gtnh.sh)"
 ```
 
 Skrypty są zbudowane na silniku [community-scripts](https://github.com/community-scripts/ProxmoxVE) (`build.func` z `community-scripts/core`), więc wyglądają i działają jak każdy helper script: menu *Default / Advanced / User Defaults*, wybór storage, sieci, ID kontenera, zapisywanie domyślnych ustawień i tryb nienadzorowany.

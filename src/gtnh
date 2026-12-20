@@ -448,6 +448,10 @@ cmd__launch() {
 cmd__post_start() {
   J_SINCE=$(( $(date +%s) - 5 )); J_CURSOR=""
   WAIT_NEED_PID=1 wait_log 'Done \(' "$START_TIMEOUT" || exit 0
+  # Some mods write owner-only files (spark: config.json 0600); the panel reads
+  # and edits configs through the gtnh group.
+  find "$SERVER_DIR/config" "$SERVER_DIR/serverutilities" -user "$(id -un)" -type f ! -perm -g=rw \
+    -exec chmod g+rw {} + 2>/dev/null || true
   if [[ ! -f $STATE/config-baseline.sha256 ]]; then
     ( cd "$SERVER_DIR" && find config -type f -print0 | sort -z | xargs -0 -r sha256sum ) \
       > "$STATE/config-baseline.sha256" 2>/dev/null || true

@@ -862,6 +862,29 @@ class QaRound2Tests(unittest.TestCase):
         self.assertIn("/Multi_mc_downloads/betas/GT_New_Horizons_2.9.0-RC-1_Java_17-26.zip", urls[0] + urls[1])
         self.assertTrue(any("/Multi_mc_downloads/GT_New_Horizons_2.9.0-RC-1_" in u for u in urls))
 
+    def test_autoupdate_info(self):
+        def show(unit, *props):
+            if unit == "gtnh-update.service":
+                return {"Result": "exit-code", "ExecMainStatus": "3", "ActiveState": "inactive",
+                        "ExecMainExitTimestamp": "Sun 2026-12-20 04:03:11 CET"}
+            return {"ActiveState": "active", "TimersCalendar": "{ OnCalendar=*-*-* 04:00:00 ; next_elapse=x }",
+                    "NextElapseUSecRealtime": "Mon 2026-12-21 04:00:00 CET"}
+        path = os.path.join(web.CONF["STATE"], "autoupdate-failed")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("2.9.4\n")
+        try:
+            with mock.patch.object(web, "systemd_show", show), mock.patch.object(web, "run", lambda *a, **k: (1, "")):
+                i = web.autoupdate_info()
+        finally:
+            os.remove(path)
+        self.assertTrue(i["enabled"])
+        self.assertEqual(i["spec"], "*-*-* 04:00:00")
+        self.assertEqual(i["next"], "2026-12-21 04:00")
+        self.assertEqual(i["last"], {"at": "2026-12-20 04:03", "ok": False, "status": 3})
+        self.assertEqual(i["failed"], "2.9.4")
+        self.assertEqual(i["log"], [])
+
     def test_interrupted_job_survives_restart(self):
         with open(web.JOB_FILE, "w", encoding="utf-8") as f:
             json.dump({"name": "update", "label": "Aktualizacja", "running": True, "rc": None,

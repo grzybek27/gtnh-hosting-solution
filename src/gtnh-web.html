@@ -165,6 +165,12 @@ td.act button{margin-left:4px}
 .sets{display:grid}
 .set{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,360px);gap:8px 28px;align-items:center;padding:15px 0;border-top:1px solid var(--line)}
 .set:first-child{border-top:0;padding-top:4px}
+details.more{border-top:1px solid var(--line)}
+details.more>summary{cursor:pointer;list-style:none;padding:14px 0 10px;color:var(--dim);font-size:14px;font-weight:600;user-select:none}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"▸";display:inline-block;width:16px;transition:transform .15s}
+details.more[open]>summary::before{transform:rotate(90deg)}
+details.more>.sets>.set:first-child{border-top:1px solid var(--line);padding-top:15px}
 .set>.l b{display:block;font-weight:600;font-size:15px}
 .set>.l small{display:block;color:var(--dim);font-size:13px;margin-top:2px}
 .set>.c{display:flex;justify-content:flex-end;gap:8px;align-items:center}
@@ -274,6 +280,7 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
     <label class="f">Login<input id="loginUser" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
     <label class="f">Hasło<input id="loginPw" type="password" autocomplete="current-password" required></label>
     <p id="loginErr" style="margin:0;color:var(--bad)" hidden></p>
+    <p id="loginHttp" style="margin:0;color:var(--warn);font-size:13px" hidden></p>
     <button class="pri" style="min-height:44px">Zaloguj</button>
     <p class="faint" style="margin:0;font-size:13px" data-t="Pierwsze dane logowania są w &lt;span class=&quot;mono&quot;&gt;/root/gtnh-web.creds&lt;/span&gt; w kontenerze."></p>
   </form>
@@ -453,7 +460,7 @@ const EN = {
 "Nazwa": "Name", "Rozmiar": "Size", "Zmieniony": "Modified", "Akcje": "Actions", "Przeciągnij pliki na tę kartę, żeby wysłać je do bieżącego katalogu.": "Drop files on this card to upload them to the current folder.",
 "Online": "Online", "Whitelista": "Whitelist", "Włączona": "Enabled", "Nick gracza": "Player name", "Dodaj": "Add",
 "Java i JVM": "Java & JVM", "RCON": "RCON", "Panel": "Panel", "Cofnij": "Undo", "Zapisz": "Save",
-"Mody serwera": "Server mods", "Mody (.jar)": "Mods (.jar)", "Resource packi (.zip)": "Resource packs (.zip)", "Shadery (.zip)": "Shaders (.zip)", "Configi": "Configs", "<b>Serwer ma GTNH {0}, a instancja {1}.</b> Zbuduj ją ponownie, żeby gracze dostali nową wersję przy następnym starcie gry.": "<b>The server runs GTNH {0}, the instance {1}.</b> Rebuild it so players get the new version on their next game launch.", "<b>Zmiany czekają na zbudowanie.</b> Gracze dostaną je przy następnym starcie gry.": "<b>Changes are waiting for a build.</b> Players get them on their next game launch.", "Zbuduj teraz": "Build now", "Zbuduj ponownie": "Rebuild", "Pobierz zip": "Download zip", "Link do importu": "Import link", "Kopiuj": "Copy", "Prism Launcher → Dodaj instancję → Importuj → wklej link.": "Prism Launcher → Add Instance → Import → paste the link.", "Wersja GTNH": "GTNH version", "GTNH {0} · {1} · {2} plików · {3}": "GTNH {0} · {1} · {2} files · {3}", "Zbudowana": "Built", "Instancja Prism": "Prism instance", "zastępuje {0}": "replaces {0}", "Wybierz pliki": "Choose files", "Unieważnij link": "Revoke link", "Nazwa instancji": "Instance name", "Nazwa serwera na liście": "Server name in the list", "Adres serwera": "Server address", "Tak gracze łączą się z grą, np. mc.example.pl albo IP:port.": "How players connect in game, e.g. mc.example.com or IP:port.", "Adres panelu dla graczy": "Panel address for players", "Pod tym adresem Prism pobiera mody. Musi być osiągalny dla graczy, np. https://mc.example.pl przez reverse proxy.": "Prism downloads mods from this address. Players must be able to reach it, e.g. https://mc.example.com via a reverse proxy.", "Pamięć gry (MB)": "Game memory (MB)", "GTNH zaleca 6–8 GB.": "GTNH recommends 6–8 GB.", "Java 17+ (zalecane)": "Java 17+ (recommended)", "Dołącz do serwera po starcie": "Join the server on launch", "Zapisano": "Saved", "Unieważnić link?": "Revoke the link?", "Unieważnij": "Revoke", "Skopiowano": "Copied", "Budowanie instancji Prism": "Building Prism instance", "nieprawidłowy adres serwera": "invalid server address", "nieprawidłowy adres panelu (http(s)://host[:port])": "invalid panel address (http(s)://host[:port])", "nieprawidłowa wersja Javy": "invalid Java version", "nieprawidłowa pamięć": "invalid memory", "nieprawidłowa ścieżka": "invalid path", "mods: plik .jar, resourcepacks/shaderpacks: plik .zip": "mods: .jar file, resourcepacks/shaderpacks: .zip file", "instancja nie jest zbudowana": "the instance is not built", "trwa inna operacja": "another operation is running",
+"Mody serwera": "Server mods", "Mody (.jar)": "Mods (.jar)", "Resource packi (.zip)": "Resource packs (.zip)", "Shadery (.zip)": "Shaders (.zip)", "Configi": "Configs", "<b>Serwer ma GTNH {0}, a instancja {1}.</b> Zbuduj ją ponownie, żeby gracze dostali nową wersję przy następnym starcie gry.": "<b>The server runs GTNH {0}, the instance {1}.</b> Rebuild it so players get the new version on their next game launch.", "<b>Zmiany czekają na zbudowanie.</b> Gracze dostaną je przy następnym starcie gry.": "<b>Changes are waiting for a build.</b> Players get them on their next game launch.", "Zbuduj teraz": "Build now", "Zbuduj ponownie": "Rebuild", "Pobierz zip": "Download zip", "Link do importu": "Import link", "Kopiuj": "Copy", "Prism Launcher → Dodaj instancję → Importuj → wklej link.": "Prism Launcher → Add Instance → Import → paste the link.", "Wersja GTNH": "GTNH version", "Połączenie bez HTTPS: hasło i sesja idą otwartym tekstem. Wystaw panel przez reverse proxy z HTTPS.": "Connection without HTTPS: your password and session travel in plain text. Put the panel behind a reverse proxy with HTTPS.", "<b>Publiczna paczka idzie po HTTP.</b> Ktoś po drodze (Wi-Fi, operator) może podmienić pack.toml i mody, a gra graczy uruchomi jego kod. Ustaw adres panelu dla graczy na https:// (reverse proxy).": "<b>The public pack is served over HTTP.</b> Anyone on the path (Wi-Fi, ISP) can swap pack.toml and the mods, and players' games will run their code. Set the panel address for players to https:// (reverse proxy).", "Paczka idzie po HTTP. W sieci lokalnej to zwykle w porządku; dla graczy spoza niej ustaw adres panelu na https://.": "The pack is served over HTTP. That is usually fine on a local network; for players outside it, set the panel address to https://.", "W sieci lokalnej: {0}": "On the local network: {0}", "Adres serwera dla graczy": "Server address for players", "Pokazywany w górnym pasku i wpisywany do paczki klienta. Puste = adres IP kontenera.": "Shown in the top bar and written into the client pack. Empty = the container IP.", "np. mc.example.pl albo mc.example.pl:25588": "e.g. mc.example.com or mc.example.com:25588", "Zmień adres": "Change address", "Ustawiany w Konfiguracja → Panel.": "Set in Configuration → Panel.", "Zapisano adres": "Address saved", "GTNH {0} · {1} · {2} plików · {3}": "GTNH {0} · {1} · {2} files · {3}", "Zbudowana": "Built", "Instancja Prism": "Prism instance", "zastępuje {0}": "replaces {0}", "Wybierz pliki": "Choose files", "Unieważnij link": "Revoke link", "Nazwa instancji": "Instance name", "Nazwa serwera na liście": "Server name in the list", "Adres serwera": "Server address", "Tak gracze łączą się z grą, np. mc.example.pl albo IP:port.": "How players connect in game, e.g. mc.example.com or IP:port.", "Adres panelu dla graczy": "Panel address for players", "Pod tym adresem Prism pobiera mody. Musi być osiągalny dla graczy, np. https://mc.example.pl przez reverse proxy.": "Prism downloads mods from this address. Players must be able to reach it, e.g. https://mc.example.com via a reverse proxy.", "Pamięć gry (MB)": "Game memory (MB)", "GTNH zaleca 6–8 GB.": "GTNH recommends 6–8 GB.", "Java 17+ (zalecane)": "Java 17+ (recommended)", "Dołącz do serwera po starcie": "Join the server on launch", "Zapisano": "Saved", "Unieważnić link?": "Revoke the link?", "Unieważnij": "Revoke", "Skopiowano": "Copied", "Budowanie instancji Prism": "Building Prism instance", "nieprawidłowy adres serwera": "invalid server address", "nieprawidłowy adres panelu (http(s)://host[:port])": "invalid panel address (http(s)://host[:port])", "nieprawidłowa wersja Javy": "invalid Java version", "nieprawidłowa pamięć": "invalid memory", "nieprawidłowa ścieżka": "invalid path", "mods: plik .jar, resourcepacks/shaderpacks: plik .zip": "mods: .jar file, resourcepacks/shaderpacks: .zip file", "instancja nie jest zbudowana": "the instance is not built", "trwa inna operacja": "another operation is running",
 "Do graczy nie trafiają: dodatki klienta są na stronie Paczka klienta.": "They never reach players: client extras live on the Client pack page.", "Paczka klienta": "Client pack", "niezbudowana": "not built", "nieaktualna": "outdated", "aktualna": "up to date", "<b>Serwer ma GTNH {0}, a paczka {1}.</b> Zbuduj ją ponownie, żeby gracze dostali nową wersję przy następnym starcie gry.": "<b>The server runs GTNH {0}, the pack {1}.</b> Rebuild it so players get the new version on their next game launch.", "Zbuduj paczkę": "Build pack", "Paczka nie jest jeszcze zbudowana. Pierwsza budowa pobierze klienta GTNH {0} (ok. 700 MB) i potrwa kilka minut.": "The pack has not been built yet. The first build downloads the GTNH {0} client (about 700 MB) and takes a few minutes.", "Publiczny: ten sam link jest na stronie logowania.": "Public: the same link is on the login page.", "Link z tajnym tokenem. Prism Launcher → Dodaj instancję → Importuj → wklej link.": "Link with a secret token. Prism Launcher → Add Instance → Import → paste the link.", "Oficjalny klient GTNH w wersji serwera plus Twoje dodatki poniżej. Gracz importuje paczkę raz, a przy każdym starcie gry Prism sam ją synchronizuje (packwiz): dodane, usunięte i podmienione pliki, także po aktualizacji GTNH.": "The official GTNH client in the server's version plus your extras below. Players import the pack once; on every game launch Prism syncs it (packwiz): added, removed and replaced files, including GTNH updates.", "Dodatki klienta": "Client extras", "Mody, resource packi, shadery i configi tylko dla graczy. Nigdy nie trafiają na serwer, a mody serwera nie trafiają do paczki: mod potrzebny po obu stronach wgraj w obu miejscach. Mod o tej samej nazwie co mod z paczki GTNH zastępuje go. Configi edytujesz też w Plikach: overlay/client/config.": "Mods, resource packs, shaders and configs for players only. They never reach the server, and server mods never go into the pack: upload a mod needed on both sides in both places. A mod with the same name as a GTNH pack mod replaces it. Client configs can also be edited in Files: overlay/client/config.", "Brak dodatków. Paczka to czysty klient GTNH.": "No extras. The pack is the plain GTNH client.", "Ustawienia paczki": "Pack settings", "Publiczne pobieranie paczki": "Public pack download", "Przycisk pobierania na stronie logowania, bez konta. Przez reverse proxy (np. NPM) paczka będzie dostępna z internetu. Pamiętaj o licencjach modów.": "A download button on the login page, no account needed. Through a reverse proxy (e.g. NPM) the pack is reachable from the internet. Mind mod licences.", "Link z tokenem": "Token link", "Działa zawsze, także przy wyłączonym publicznym pobieraniu. Unieważnienie wymaga ponownego importu u graczy, którzy go używają.": "Always works, also with public download off. Revoking it means players who use it must import again.", "Instancje zaimportowane z linku z tokenem przestaną się synchronizować. Po zbudowaniu gracze muszą zaimportować paczkę ponownie.": "Instances imported from the token link stop syncing. After a rebuild players must import the pack again.", "Nowy link: zbuduj paczkę ponownie": "New link: rebuild the pack", "Pobierz": "Download", "Zainstaluj Prism Launcher (prismlauncher.org).": "Install Prism Launcher (prismlauncher.org).", "Dodaj instancję → Importuj → wklej link albo wskaż pobrany plik.": "Add Instance → Import → paste the link or pick the downloaded file.", "Uruchom. Mody pobiorą się same i będą aktualizowane przy każdym starcie.": "Launch it. Mods download automatically and are updated on every launch.", "za dużo zapytań": "too many requests",
 "brak dostępu": "no access", "Panel nie może przeczytać tego pliku (uprawnienia).": "The panel cannot read this file (permissions).",
 "Mody z paczki": "Pack mods", "Configi manualne": "Manual configs",
@@ -784,7 +791,12 @@ function ask({title, text = "", input = null, ok = "OK", danger = false, type = 
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) $("#mNo").click(); });
 
 /* ================= login & nav ================= */
-function showLogin() { $("#app").hidden = true; $("#login").hidden = false; loginClientBox(); ($("#loginUser").value ? $("#loginPw") : $("#loginUser")).focus(); }
+const LAN_HOST = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[?::1\]?$|\[?f[cd]|\[?fe80:|[^.]+$|.*\.(local|lan|home\.arpa)$)/i;
+function showLogin() {
+  const insecure = location.protocol === "http:" && !LAN_HOST.test(location.hostname);
+  $("#loginHttp").hidden = !insecure;
+  if (insecure) $("#loginHttp").textContent = T("Połączenie bez HTTPS: hasło i sesja idą otwartym tekstem. Wystaw panel przez reverse proxy z HTTPS.");
+  $("#app").hidden = true; $("#login").hidden = false; loginClientBox(); ($("#loginUser").value ? $("#loginPw") : $("#loginUser")).focus(); }
 $("#loginForm").onsubmit = async e => {
   e.preventDefault(); $("#loginErr").hidden = true;
   try { await api("/api/login", {username: $("#loginUser").value.trim(), password: $("#loginPw").value}); $("#loginPw").value = ""; boot(); }
@@ -889,6 +901,7 @@ function renderStatus() {
   $("#sVer").textContent = s.version ? "v" + s.version : "";
   $("#sMotd").textContent = s.motd || "GT New Horizons";
   $("#addr").textContent = s.address;
+  $("#addrBtn").title = s.address_lan && s.address_lan !== s.address ? T("W sieci lokalnej: {0}", s.address_lan) : "";
   const on = s.state === "active" || s.state === "activating", busy = s.job.running;
   $$("[data-act]").forEach(b => {
     const a = b.dataset.act;
@@ -901,7 +914,7 @@ function renderStatus() {
   $("#kTpsS").textContent = s.mspt != null ? T("{0} ms na tick", s.mspt.toFixed(1)) : s.ready ? (s.rcon ? (s.tps_error === "rcon-off" || !s.tps_error ? T("łączenie z RCON…") : T("pomiar co 15 s…")) : T("wymaga RCON")) : T("serwer nie działa");
   setMeter("#kTpsM", t == null ? 0 : t / 20 * 100, tpsClass(t));
   const pl = s.players;
-  $("#kPl").innerHTML = pl ? `${pl.online}<small> / ${pl.max}</small>` : "—";
+  $("#kPl").innerHTML = pl ? `${Number(pl.online) | 0}<small> / ${Number(pl.max) | 0}</small>` : "—";
   $("#kPlS").textContent = pl ? (pl.online ? pl.names.slice(0, 4).join(", ") + (pl.online > 4 ? "…" : "") : T("nikt nie gra")) : "—";
   setMeter("#kPlM", pl && pl.max ? pl.online / pl.max * 100 : 0);
   $("#kCpu").innerHTML = s.cpu == null ? "—" : `${Math.round(s.cpu)}<small> %</small>`;
@@ -1125,8 +1138,9 @@ let cm = null, edFile = null, edDirty = false, cmLoad = null, edAfter = null;
 function loadCM() {
   if (cmLoad) return cmLoad;
   const base = "https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/";
-  const css = document.createElement("link"); css.rel = "stylesheet"; css.href = base + "codemirror.min.css"; document.head.append(css);
-  const js = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = base + src; s.onload = ok; s.onerror = no; document.head.append(s); });
+  const SRI = {"codemirror.min.css": "sha384-zaeBlB/vwYsDRSlFajnDd7OydJ0cWk+c2OWybl3eSUf6hW2EbhlCsQPqKr3gkznT", "codemirror.min.js": "sha384-ZYmwuq4n2gOcNxMSiJ6jyTj+BbIrilr7p6dlq6q5nmSWKmsH9UU4K1qqjycMkfmR", "mode/properties/properties.min.js": "sha384-d5RwbpFd0jLHYLXBilnxqZYSBTRHa3M0teAjG0DfTgxJRjFO+AB+cyzp98CUUbpn", "mode/javascript/javascript.min.js": "sha384-g0o+WW9mdIxA7LaaCKTkRm0M5TVT+Bb4s9eocxPsI2G0Xm0POG9iD6G6qP1IIsfS", "mode/shell/shell.min.js": "sha384-dmPRq54XNtYnlnAo7QrwJnZNa5r0JP5gU8z4H0686Cgz37qrR2jmNaDHUXyMI4wn", "mode/toml/toml.min.js": "sha384-yXH8c7mgHjmoKOVYE4TZW9tpuoQYhYuFzKz7yOwfKaVdnQQKMKKCqd5NH0upv0VQ", "mode/yaml/yaml.min.js": "sha384-9q49Jm3hZMwxEMLImsxPxLiaptHpFz1PVa26Dg6SVIO+rj5kx0cgOM2+4ikKJFH9"};   // zmiana wersji = nowe sumy (cdnjs API: ?fields=sri)
+  const css = document.createElement("link"); css.rel = "stylesheet"; css.integrity = SRI["codemirror.min.css"]; css.crossOrigin = "anonymous"; css.referrerPolicy = "no-referrer"; css.href = base + "codemirror.min.css"; document.head.append(css);
+  const js = src => new Promise((ok, no) => { const s = document.createElement("script"); s.integrity = SRI[src]; s.crossOrigin = "anonymous"; s.referrerPolicy = "no-referrer"; s.src = base + src; s.onload = ok; s.onerror = no; document.head.append(s); });
   cmLoad = js("codemirror.min.js").then(() => Promise.all(["mode/properties/properties.min.js", "mode/javascript/javascript.min.js", "mode/shell/shell.min.js", "mode/toml/toml.min.js", "mode/yaml/yaml.min.js"].map(js))).then(() => true, () => false);
   return cmLoad;
 }
@@ -1288,7 +1302,9 @@ function renderConfig() {
       <div class="set ${isChanged("p", "rcon.password") ? "changed" : ""}"><div class="l"><b>${T("Hasło RCON")}</b><small>${T("Długie i losowe. Panel używa go sam, nie musisz go pamiętać.")}</small></div><div class="c"><input id="p-rcon_password" data-ns="p" data-k="rcon.password" type="${rconShow ? "text" : "password"}" value="${esc(PR["rcon.password"] || "")}" autocomplete="off"><button type="button" class="icon" id="rconShow" title="${esc(T("Pokaż"))}">${ico("search")}</button><button type="button" id="rconGen">${T("Losuj")}</button></div></div></div>`,
       `<span class="pill ${st === "połączony" ? "ok" : st === "włączony" ? "warn" : ""}">${T(st)}</span>`);
   } else {
-    body.innerHTML = card("Dostęp do panelu", "", `<div class="sets">${setRow("g", "WEB_PORT", "Port panelu", NUM, "Po zmianie: systemctl restart gtnh-web.")}${setRow("g", "WEB_BIND", "Adres nasłuchu", TXT, "0.0.0.0 = wszystkie interfejsy.")}</div>`)
+    body.innerHTML = card("Adres serwera dla graczy", "Pokazywany w górnym pasku i wpisywany do paczki klienta. Puste = adres IP kontenera.",
+        `<div class="sets"><div class="set"><div class="l"><b>${T("Adres serwera")}</b><small>${T("np. mc.example.pl albo mc.example.pl:25588")}</small></div><div class="c"><input id="pubAddr" value="${esc(S && S.address_lan && S.address !== S.address_lan ? S.address : "")}" placeholder="${esc(S?.address_lan || "")}" autocomplete="off"><button class="pri" id="pubAddrSave">${ico("save")}${T("Zapisz")}</button></div></div></div>`)
+      + card("Dostęp do panelu", "", `<div class="sets">${setRow("g", "WEB_PORT", "Port panelu", NUM, "Po zmianie: systemctl restart gtnh-web.")}${setRow("g", "WEB_BIND", "Adres nasłuchu", TXT, "0.0.0.0 = wszystkie interfejsy.")}</div>`)
       ;
   }
   updateSaveBar();
@@ -1327,6 +1343,13 @@ async function saveCustom(quiet) {
 $("#p-config").addEventListener("click", async e => {
   const m = e.target.closest("[data-mode]");
   if (m) { GC.JVM_MODE = m.dataset.mode; renderConfig(); return; }
+  if (e.target.closest("#pubAddrSave")) {
+    try {
+      await api("/api/prism", {op: "save", settings: {server_addr: $("#pubAddr").value.trim()}});
+      toast(T("Zapisano adres")); S = await api("/api/status"); renderStatus(); renderConfig();
+    } catch (err) { fail(err); }
+    return;
+  }
   if (e.target.closest("#propsEdit")) return openEditor("server/server.properties", loadConfig);
   if (e.target.closest("#rconShow")) { rconShow = !rconShow; $("#p-rcon_password").type = rconShow ? "text" : "password"; }
   if (e.target.closest("#rconGen")) { const a = new Uint8Array(18); crypto.getRandomValues(a); const i = $("#p-rcon_password"); i.value = btoa(String.fromCharCode(...a)).replace(/[+/=]/g, ""); rconShow = true; i.type = "text"; i.dispatchEvent(new Event("input", {bubbles: true})); }
@@ -1431,6 +1454,10 @@ function renderClient() {
   let ban = "";
   if (adm && b && b.version !== PZ.version) ban = `<div class="banner"><p>${T("<b>Serwer ma GTNH {0}, a paczka {1}.</b> Zbuduj ją ponownie, żeby gracze dostali nową wersję przy następnym starcie gry.", esc(PZ.version), esc(b.version))}</p><button class="pri" data-pz="build">${T("Zbuduj teraz")}</button></div>`;
   else if (adm && PZ.stale) ban = `<div class="banner"><p>${T("<b>Zmiany czekają na zbudowanie.</b> Gracze dostaną je przy następnym starcie gry.")}</p><button class="pri" data-pz="build">${T("Zbuduj teraz")}</button></div>`;
+  const base = s.base_url || d.base_url || "";
+  if (adm && base.startsWith("http:")) ban += s.public
+    ? `<div class="banner" style="background:var(--bad-bg)"><p>${T("<b>Publiczna paczka idzie po HTTP.</b> Ktoś po drodze (Wi-Fi, operator) może podmienić pack.toml i mody, a gra graczy uruchomi jego kod. Ustaw adres panelu dla graczy na https:// (reverse proxy).")}</p></div>`
+    : `<div class="banner info"><p>${T("Paczka idzie po HTTP. W sieci lokalnej to zwykle w porządku; dla graczy spoza niej ustaw adres panelu na https://.")}</p></div>`;
   const pill = !b ? `<span class="pill">${T("niezbudowana")}</span>` : PZ.stale || b.version !== PZ.version ? `<span class="pill warn">${T("nieaktualna")}</span>` : `<span class="pill ok">${T("aktualna")}</span>`;
   const head = pill + (adm ? `<button class="${b ? "" : "pri"}" data-pz="build">${ico("rot")}${T(b ? "Zbuduj ponownie" : "Zbuduj paczkę")}</button>` : "")
     + (b ? `<a class="btn" href="/api/prism/download" download>${ico("down")}${T("Pobierz zip")}</a>` : "");
@@ -1448,18 +1475,19 @@ function renderClient() {
   const inp = (k, ph) => `<input id="pz-${k}" value="${esc(s[k] ?? "")}" placeholder="${esc(ph ?? "")}" autocomplete="off">`;
   h += `<div class="card"><header><h2>${T("Ustawienia paczki")}</h2><button class="pri" data-pz="save">${ico("save")}${T("Zapisz")}</button></header>
     <div class="sets">${row("Publiczne pobieranie paczki", `<input type="checkbox" class="tg" id="pz-public" ${s.public ? "checked" : ""}>`, "Przycisk pobierania na stronie logowania, bez konta. Przez reverse proxy (np. NPM) paczka będzie dostępna z internetu. Pamiętaj o licencjach modów.")}
-    ${row("Nazwa instancji", inp("name", d.name))}${row("Nazwa serwera na liście", inp("server_name", d.server_name))}
-    ${row("Adres serwera", inp("server_addr", d.server_addr), "Tak gracze łączą się z grą, np. mc.example.pl albo IP:port.")}
     ${row("Adres panelu dla graczy", inp("base_url", d.base_url), "Pod tym adresem Prism pobiera mody. Musi być osiągalny dla graczy, np. https://mc.example.pl przez reverse proxy.")}
+    ${row("Adres serwera", `<span class="mono">${esc(s.server_addr || d.server_addr)}</span><a href="#config/panel" class="btn sm">${T("Zmień adres")}</a>`, "Ustawiany w Konfiguracja → Panel.")}</div>
+    <details class="more"><summary>${T("Zaawansowane")}</summary><div class="sets">
+    ${row("Nazwa instancji", inp("name", d.name))}${row("Nazwa serwera na liście", inp("server_name", d.server_name))}
     ${row("Pamięć gry (MB)", `<input id="pz-mem_min" value="${esc(s.mem_min)}" inputmode="numeric" style="width:90px"><span class="faint">–</span><input id="pz-mem_max" value="${esc(s.mem_max)}" inputmode="numeric" style="width:90px">`, "GTNH zaleca 6–8 GB.")}
     ${row("Java", `<select id="pz-java"><option value="17" ${s.java === "17" ? "selected" : ""}>${T("Java 17+ (zalecane)")}</option><option value="8" ${s.java === "8" ? "selected" : ""}>Java 8</option></select>`)}
     ${row("Dołącz do serwera po starcie", `<input type="checkbox" class="tg" id="pz-join" ${s.join ? "checked" : ""}>`)}
-    ${row("Link z tokenem", `<button class="danger" data-pz="token">${T("Unieważnij link")}</button>`, "Działa zawsze, także przy wyłączonym publicznym pobieraniu. Unieważnienie wymaga ponownego importu u graczy, którzy go używają.")}</div></div>`;
+    ${row("Link z tokenem", `<button class="danger" data-pz="token">${T("Unieważnij link")}</button>`, "Działa zawsze, także przy wyłączonym publicznym pobieraniu. Unieważnienie wymaga ponownego importu u graczy, którzy go używają.")}</div></details></div>`;
   body.innerHTML = h;
 }
 async function prismSave() {
   const v = k => $("#pz-" + k)?.value ?? "";
-  const settings = {name: v("name"), server_name: v("server_name"), server_addr: v("server_addr"), base_url: v("base_url"),
+  const settings = {name: v("name"), server_name: v("server_name"), base_url: v("base_url"),
     mem_min: +v("mem_min"), mem_max: +v("mem_max"), java: v("java"), join: $("#pz-join").checked, public: $("#pz-public").checked};
   try { await api("/api/prism", {op: "save", settings}); toast(T("Zapisano")); loadClient(); } catch (e) { fail(e); }
 }
@@ -1524,13 +1552,15 @@ async function loadBackups() {
     <td class="act" data-min="admin"><a class="btn sm icon ghost" style="min-height:32px" title="${esc(T("Pobierz"))}" href="/api/subackups/download?name=${encodeURIComponent(b.name)}">${ico("down")}</a><button class="sm" data-sur="${esc(b.name)}">${T("Przywróć")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-sud="${esc(b.name)}">${ico("trash")}</button></td></tr>`).join("")
     : `<tr><td colspan="4" class="faint">${T("Brak backupów. ServerUtilities zrobi pierwszy według harmonogramu albo po kliknięciu „Backup teraz”.")}</td></tr>`;
   SUv = {...f};
+  const SU_MAIN = ["enable_backups", "backup_timer", "backups_to_keep", "need_online_players"];
   const suRow = x => {
     const type = x.type === "B" ? BOOL : x.type === "S" ? TXT : NUM, id = `su-${x.key}`;
     const ctl = type === BOOL ? `<input type="checkbox" class="tg" id="${id}" data-su="${esc(x.key)}" ${x.value === "true" ? "checked" : ""}>` : `<input id="${id}" data-su="${esc(x.key)}" value="${esc(x.value)}" ${type === NUM ? 'inputmode="decimal"' : ""} autocomplete="off">`;
     return `<div class="set"><div class="l"><b>${esc(T(x.label))}</b>${x.hint && lang === "en" ? `<small>${esc(x.hint)}</small>` : ""}<small class="mono faint" style="font-size:11.5px">${esc(x.key)}</small></div><div class="c">${ctl}</div></div>`;
   };
   $("#suCard").innerHTML = `<header><h2>${T("Ustawienia ServerUtilities")}</h2><button class="pri sm" id="suSave" disabled>${ico("save")}${T("Zapisz ustawienia")}</button></header><p class="desc">${T("Sekcja backups w serverutilities/serverutilities.cfg. Działa po restarcie serwera.")}</p>`
-    + (SU.exists && SU.fields.length ? `<div class="sets">${SU.fields.map(suRow).join("")}</div>` : `<div class="empty">${T("Plik serverutilities.cfg pojawi się po pierwszym starcie serwera.")}</div>`);
+    + (SU.exists && SU.fields.length ? `<div class="sets">${SU.fields.filter(x => SU_MAIN.includes(x.key)).map(suRow).join("")}</div>`
+      + (SU.fields.some(x => !SU_MAIN.includes(x.key)) ? `<details class="more"><summary>${T("Zaawansowane")}</summary><div class="sets">${SU.fields.filter(x => !SU_MAIN.includes(x.key)).map(suRow).join("")}</div></details>` : "") : `<div class="empty">${T("Plik serverutilities.cfg pojawi się po pierwszym starcie serwera.")}</div>`);
   const rs = sch.restart;
   $("#rsCard").innerHTML = `<header><h2>${T("Automatyczny restart")}</h2><span class="pill ${rs.enabled ? "ok" : ""}">${T(rs.enabled ? "włączony" : "wyłączony")}</span></header><p class="desc">${T("Restart z ostrzeżeniem graczy. Pomaga na wycieki pamięci w dużych paczkach.")}</p>
     <dl class="kv"><dt>${T("Kiedy")}</dt><dd class="mono">${esc(rs.enabled ? rs.spec : "—")}</dd><dt>${T("Następny")}</dt><dd>${esc(rs.next || "—")}</dd></dl>

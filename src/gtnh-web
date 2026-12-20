@@ -582,7 +582,8 @@ def status():
     return {**now,
             "version": read(os.path.join(CONF["STATE"], "version")).strip() or None,
             "motd": props.get("motd", ""),
-            "address": f"{(ip.split() or ['?'])[0]}:{now.get('port', 25565)}",
+            "address": prism_settings()["server_addr"] or f"{(ip.split() or ['?'])[0]}:{now.get('port', 25565)}",
+            "address_lan": f"{(ip.split() or ['?'])[0]}:{now.get('port', 25565)}",
             "cores": os.cpu_count(), "load": os.getloadavg(),
             "mem_total": mem.get("MemTotal"), "mem_avail": mem.get("MemAvailable"),
             "swap_used": mem.get("SwapTotal", 0) - mem.get("SwapFree", 0),
@@ -886,6 +887,8 @@ def su_backups():
 
 def su_backup_path(name):
     d = su_folder()
+    if not (d == ROOT or d.startswith(ROOT + os.sep)):
+        raise ApiError(400, "folder backupów jest poza katalogiem serwera")
     p = os.path.realpath(os.path.join(d, (name or "").replace("\\", "/")))
     if not p.startswith(d + os.sep) or not p.lower().endswith(".zip") or not os.path.isfile(p):
         raise ApiError(400, "nie ma takiego backupu")
@@ -1005,7 +1008,9 @@ def protected(p):
 # Pliki paczki idą prosto z zipa w cache, dodatki z migawki w state/prism/out.
 PRISM_URL = "https://downloads.gtnewhorizons.com/Multi_mc_downloads/GT_New_Horizons_{ver}_Java_{java}.zip"
 PRISM_JAVA = {"17": ("17-26", "17-25", "17-21"), "8": ("8",)}
-PACKWIZ_URL = "https://github.com/packwiz/packwiz-installer-bootstrap/releases/latest/download/packwiz-installer-bootstrap.jar"
+# Przypięta wersja + sha256: ten jar trafia do instancji graczy i jest przez nich uruchamiany.
+PACKWIZ_URL = "https://github.com/packwiz/packwiz-installer-bootstrap/releases/download/v0.0.3/packwiz-installer-bootstrap.jar"
+PACKWIZ_SHA256 = "a8fbb24dc604278e97f4688e82d3d91a318b98efc08d5dbfcbcbcab6443d116c"
 PACKWIZ_JAR = "packwiz-installer-bootstrap.jar"
 CLIENT_DIRS = ("mods", "config", "resourcepacks", "shaderpacks")
 CLIENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}$", re.ASCII)
@@ -1084,6 +1089,8 @@ def prism_defaults(host=""):
     motd = re.sub(r"§.", "", p.get("motd", "")).strip()
     ver = read(os.path.join(CONF["STATE"], "version")).strip()
     port = p.get("server-port", "25565")
+    if host and not PRISM_ADDR.match(host):
+        host = ""          # nagłówek Host od klienta: tylko host[:port], inaczej adres kontenera
     h = host or (run(["hostname", "-I"])[1].split() or ["localhost"])[0]
     bare = re.sub(r":\d+$", "", h).strip("[]")
     return {"name": f"GTNH {ver}".strip(), "server_name": motd[:64] or "GT New Horizons",
@@ -1106,6 +1113,8 @@ def _walk(base):
             if f.startswith("."):
                 continue
             p = os.path.join(root, f)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue    # symlink mógłby opublikować np. /etc/gtnh/web/users.json
             res.append((os.path.relpath(p, base).replace(os.sep, "/"), p))
     return res
 
@@ -1244,9 +1253,12 @@ def _download(url, dst, log):
 def prism_fetch(ver, java, log):
     os.makedirs(prism_path("cache"), exist_ok=True)
     jar = prism_path("cache", PACKWIZ_JAR)
-    if not os.path.isfile(jar):
+    if not os.path.isfile(jar) or _sha(jar) != PACKWIZ_SHA256:
         log("› Pobieram packwiz-installer-bootstrap")
         _download(PACKWIZ_URL, jar, log)
+        if _sha(jar) != PACKWIZ_SHA256:
+            os.remove(jar)
+            raise RuntimeError("packwiz-installer-bootstrap ma inną sumę sha256 niż oczekiwana — przerwano")
     have = prism_cache_file(ver, java)
     if have:
         log(f"› Klient GTNH z cache: {os.path.basename(have)}")
@@ -1331,7 +1343,9 @@ def prism_build(log, host=""):
             dst = os.path.join(snap, *a.split("/"))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             try:
-                shutil.copyfile(p, dst)
+                if os.path.islink(p):
+                    raise OSError(0, "symlink")
+                shutil.copyfile(p, dst, follow_symlinks=False)
             except OSError as err:
                 log(f"! Pomijam {a}: {err.strerror or err}")
                 continue
@@ -1550,7 +1564,9 @@ ROLES = {"viewer": 1, "operator": 2, "admin": 3}
 LOGIN_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}$")
 PBKDF2_ITER = 600000
 SESSIONS = {}           # sha256(token) -> {"user", "exp", "pw"} (pw = pw_changed z chwili logowania)
-FAILS = {}              # "ip:<ip>" / "user:<login>" -> (liczba, zablokowane_do)
+FAILS = {}              # "ip:<ip>" / "user:<login>" -> (liczba, zablokowane_do, ostatnia_próba)
+FAILS_TTL = 3600        # wpis bez nowych prób znika po godzinie
+LOGIN_SEM = threading.BoundedSemaphore(4)   # PBKDF2 jest drogie: najwyżej 4 weryfikacje naraz
 AUTH_LOCK = threading.Lock()
 USERS_LOCK = threading.Lock()
 AUDIT = collections.deque(maxlen=500)
@@ -1754,15 +1770,19 @@ def session_user(tok):
 
 def throttled(key):
     with AUTH_LOCK:
-        n, until = FAILS.get(key, (0, 0))
+        until = FAILS.get(key, (0, 0, 0))[1]
     return until - time.time() if until > time.time() else 0
 
 
 def note_fail(key, limit):
+    now = time.time()
     with AUTH_LOCK:
-        n, until = FAILS.get(key, (0, 0))
-        n += 1
-        FAILS[key] = (n, time.time() + min(900, 30 * 2 ** (n - limit))) if n >= limit else (n, 0)
+        if len(FAILS) > 256:
+            for k in [k for k, (_, u, last) in FAILS.items() if u < now and last < now - FAILS_TTL]:
+                del FAILS[k]
+        n, until, last = FAILS.get(key, (0, 0, 0))
+        n = (0 if last < now - FAILS_TTL else n) + 1
+        FAILS[key] = (n, now + min(900, 30 * 2 ** (n - limit)) if n >= limit else 0, now)
 
 
 def audit(user, role, ip, action, target, ok):
@@ -1828,6 +1848,7 @@ class ApiError(Exception):
 class Handler(BaseHTTPRequestHandler):
     server_version = "gtnh-web"
     protocol_version = "HTTP/1.1"
+    timeout = 60                       # timeout gniazda: wolne/porzucone połączenia nie trzymają wątku (slowloris)
 
     def log_message(self, fmt, *args):
         pass
@@ -1895,8 +1916,17 @@ class Handler(BaseHTTPRequestHandler):
         self.audit_target = " ".join(f"{k}={v}" for k, v in tgt.items())
         return d
 
+    def _clen(self, default=0):
+        v = self.headers.get("Content-Length")
+        if v is None or v == "":
+            return default
+        if not v.strip().isdigit():
+            self.close_connection = True
+            raise ApiError(400, "zły Content-Length")
+        return int(v)
+
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        n = self._clen()
         if n > 4 * 2**20:
             raise ApiError(413, "za duże żądanie")
         try:
@@ -1916,7 +1946,7 @@ class Handler(BaseHTTPRequestHandler):
             shutil.copyfileobj(f, self.wfile, 256 * 1024)
 
     def _drain(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        n = self._clen()
         while n > 0:
             n -= len(self.rfile.read(min(n, 65536)) or b"x" * n)
 
@@ -1971,8 +2001,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "nie ma takiego pliku"})
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception as e:
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+        except RuntimeError as e:      # nasze komunikaty dla użytkownika
+            self._send(500, {"error": str(e)})
+        except Exception:
+            import traceback
+            traceback.print_exc()          # szczegóły (ścieżki itd.) tylko w journalu
+            self._send(500, {"error": "błąd wewnętrzny panelu (szczegóły: journalctl -u gtnh-web)"})
         if self.audit_name and self.audit_name != "logout":
             audit(self.user, self.role, self.ip(), self.audit_name, self.audit_target, 200 <= self.status < 300)
 
@@ -1990,24 +2024,35 @@ class Handler(BaseHTTPRequestHandler):
         ip = self.ip()
         d = self._body()
         login, pw = str(d.get("username", "")).strip().lower()[:64], str(d.get("password", ""))[:256]
-        wait = max(throttled("ip:" + ip), throttled("user:" + login))
+        # Twarda blokada tylko per IP. Blokada konta nie odcina właściciela: poprawne hasło
+        # wpuszcza zawsze, złe przy zablokowanym koncie daje 429 (i dalej wydłuża blokadę).
+        wait = throttled("ip:" + ip)
         if wait:
             audit(login, None, ip, "login", "throttled", False)
             raise ApiError(429, f"za dużo prób — spróbuj za {int(wait) + 1} s")
-        u = load_users().get(login)
-        if u and not u.get("disabled") and u.get("role") in ROLES and verify_pw(pw, u.get("hash", "")):
+        if not LOGIN_SEM.acquire(timeout=10):
+            raise ApiError(503, "serwer zajęty — spróbuj za chwilę")
+        try:
+            u = load_users().get(login)
+            ok = bool(u and not u.get("disabled") and u.get("role") in ROLES and verify_pw(pw, u.get("hash", "")))
+            if not u:
+                dummy_verify(pw)
+        finally:
+            LOGIN_SEM.release()
+        if ok:
             with AUTH_LOCK:
                 FAILS.pop("ip:" + ip, None)
                 FAILS.pop("user:" + login, None)
             tok = new_session(login, u.get("pw_changed"))
             audit(login, u["role"], ip, "login", "", True)
             return self._send(200, {"ok": True, "user": login, "role": u["role"]}, extra={"Set-Cookie": self._cookie(tok, SESSION_TTL)})
-        if not u:
-            dummy_verify(pw)
+        user_wait = throttled("user:" + login)
         note_fail("ip:" + ip, 10)
         note_fail("user:" + login, 5)
-        audit(login, None, ip, "login", "", False)
+        audit(login, None, ip, "login", "throttled" if user_wait else "", False)
         time.sleep(0.5)
+        if user_wait:
+            raise ApiError(429, f"za dużo prób — spróbuj za {int(user_wait) + 1} s")
         raise ApiError(401, "zły login lub hasło" if load_users() else "brak kont — utwórz je: gtnh web user add <login>")
 
     def api_post_logout(self, q):
@@ -2377,7 +2422,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- files
     def _save_body(self, dst):
-        n = int(self.headers.get("Content-Length") or -1)
+        n = self._clen(-1)
         if n < 0:
             raise ApiError(411, "brak Content-Length")
         if n > 8 * 2**30:

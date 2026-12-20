@@ -494,8 +494,21 @@ class EndToEndTests(unittest.TestCase):
     def test_rate_limit_over_http(self):
         codes = [self.req("POST", "/api/login", {"username": "kuba", "password": "bad"})[0] for _ in range(6)]
         self.assertEqual(codes[-1], 429)
-        # poprawne hasło też jest blokowane, dopóki trwa blokada
-        self.assertEqual(self.req("POST", "/api/login", {"username": "kuba", "password": "kuba-password-123"})[0], 429)
+        # blokada konta nie odcina właściciela: poprawne hasło wpuszcza (M1)
+        self.assertEqual(self.req("POST", "/api/login", {"username": "kuba", "password": "kuba-password-123"})[0], 200)
+
+    def test_ip_block_is_hard(self):
+        web.FAILS["ip:127.0.0.1"] = (10, time.time() + 60, time.time())
+        try:
+            self.assertEqual(self.req("POST", "/api/login", {"username": "kuba", "password": "kuba-password-123"})[0], 429)
+        finally:
+            web.FAILS.pop("ip:127.0.0.1", None)
+
+    def test_fails_expire(self):
+        web.FAILS["user:stary"] = (9, 0, time.time() - web.FAILS_TTL - 1)
+        web.note_fail("user:stary", 5)
+        self.assertEqual(web.FAILS["user:stary"][0], 1)
+        web.FAILS.pop("user:stary", None)
 
     def test_role_enforcement(self):
         viewer, op, admin = self.login("ola"), self.login("kuba"), self.login("admin")
@@ -597,6 +610,8 @@ class PrismTests(unittest.TestCase):
         make_client_zip(os.path.join(HOME, f"state/prism/cache/GT_New_Horizons_{self.VER}_Java_17-26.zip"), self.VER)
         with open(os.path.join(HOME, "state/prism/cache", web.PACKWIZ_JAR), "wb") as f:
             f.write(b"PACKWIZ")
+        self._pw_sha, web.PACKWIZ_SHA256 = web.PACKWIZ_SHA256, hashlib.sha256(b"PACKWIZ").hexdigest()
+        self.addCleanup(setattr, web, "PACKWIZ_SHA256", self._pw_sha)
         for rel, data in (("overlay/client/mods/journeymap-1.7.10-5.2.33-unlimited.jar", b"JM-UNL"),
                           ("overlay/mods/serveronly-1.0.jar", b"SRV"),
                           ("overlay/client/mods/zoom-2.0.jar", b"ZOOM")):
@@ -659,6 +674,23 @@ class PrismTests(unittest.TestCase):
         self.assertTrue(d.startswith(b"\x0a\x00\x00\x09\x00\x07servers\x0a\x00\x00\x00\x01"))
         self.assertIn(b"\x00\x10mc.example:25588", d)
         self.assertTrue(d.endswith(b"\x00\x00"))
+
+    def test_host_header_is_validated(self):
+        d = web.prism_defaults('evil.example";touch /tmp/x;"')
+        self.assertNotIn("evil", d["base_url"] + d["server_addr"])
+        self.assertIn("mc.example.pl", web.prism_defaults("mc.example.pl:8080")["base_url"])
+
+    def test_packwiz_hash_mismatch_aborts(self):
+        jar = os.path.join(HOME, "state/prism/cache", web.PACKWIZ_JAR)
+        with open(jar, "wb") as f:
+            f.write(b"TAMPERED")
+        def fake_download(url, dst, log):
+            with open(dst, "wb") as f:
+                f.write(b"STILL-WRONG")
+        with mock.patch.object(web, "_download", fake_download):
+            with self.assertRaises(RuntimeError):
+                web.prism_fetch(self.VER, "17", lambda *_: None)
+        self.assertFalse(os.path.exists(jar))
 
     def test_public_endpoints(self):
         self.assertEqual(self.get(f"/prism/{'x' * len(self.tok)}/pack.toml")[0], 404)

@@ -754,7 +754,7 @@ const avatar = (n, cls = "avatar") => `<img class="${cls}" src="${head(n)}" alt=
 
 const trErr = m => { if (lang !== "en" || EN[m]) return T(m); const i = m.search(/: | \d+ s$/); return i > 0 ? T(m.slice(0, i).replace(/ za$/, " za")) + m.slice(i) : m; };
 async function api(path, body, method) {
-  const o = {method: method || (body !== undefined ? "POST" : "GET"), headers: {"X-GTNH": "1"}};
+  const o = {method: method || (body !== undefined ? "POST" : "GET"), headers: {"X-GTNH": "1", "X-GTNH-Lang": lang}};
   if (body instanceof Blob) o.body = body;
   else if (body !== undefined) { o.body = JSON.stringify(body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path, o);

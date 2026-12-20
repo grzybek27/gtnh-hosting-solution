@@ -39,6 +39,8 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 CONF_FILE = os.environ.get("GTNH_CONF", "/etc/gtnh/gtnh.conf")
 PASSWD_FILE = os.environ.get("GTNH_WEB_PASSWD", "/etc/gtnh/web.passwd")  # stare jedno hasło (migracja)
 USERS_FILE = os.environ.get("GTNH_WEB_USERS", "/etc/gtnh/web/users.json")
+# Sesje przeżywają restart panelu i kontenera. Na dysku tylko sha256 tokenów (0600).
+SESSIONS_FILE = os.environ.get("GTNH_WEB_SESSIONS", os.path.join(os.path.dirname(USERS_FILE), "sessions.json"))
 CREDS_FILE = os.environ.get("GTNH_WEB_CREDS", "/root/gtnh-web.creds")
 GTNH = os.environ.get("GTNH_BIN", "/opt/gtnh/bin/gtnh")
 GTNH_PRIV = os.environ.get("GTNH_PRIV", "/opt/gtnh/bin/gtnh-priv")
@@ -51,7 +53,21 @@ NICK = re.compile(r"^[A-Za-z0-9_]{1,16}$")
 BACKUP_NAME = re.compile(r"^gtnh-[\w.+-]+\.tar\.zst$")
 JAR_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}\.jar$", re.ASCII)  # = gtnh-priv
 VERSION_RE = re.compile(r"^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.-]+)?$")
+MOD_PATTERN = re.compile(r"^[][A-Za-z0-9._*?+-]{1,128}$")  # = RE_PATTERN w gtnh-priv
 PROP_KEY = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_INT = lambda lo, hi: lambda v: v.isdigit() and lo <= int(v) <= hi
+CONF_CHECK = {
+    "JAVA_VERSION": lambda v: v == "auto" or (v.isdigit() and 8 <= int(v) <= 99),
+    "HEAP": lambda v: v == "auto" or bool(re.fullmatch(r"[1-9][0-9]{0,5}[MmGg]", v)),
+    "GC": lambda v: v in ("auto", "g1", "zgc", "shenandoah"),
+    "COMPACT_HEADERS": lambda v: v in ("auto", "yes", "no"), "HUGEPAGES": lambda v: v in ("auto", "yes", "no"),
+    "FML_AUTO_CONFIRM": lambda v: v in ("yes", "no"), "JVM_MODE": lambda v: v in ("pack", "tuned", "custom"),
+    "STOP_TIMEOUT": _INT(10, 3600), "START_TIMEOUT": _INT(30, 7200), "BACKUP_KEEP": _INT(1, 1000),
+    "BACKUP_KEEP_UPDATE": _INT(0, 100), "BACKUP_ZSTD_LEVEL": _INT(1, 19), "KEEP_RELEASES": _INT(1, 20),
+    "WEB_PORT": _INT(1, 65535),
+    "WEB_BIND": lambda v: bool(re.fullmatch(r"[0-9.]{7,15}|[0-9A-Fa-f:]{2,39}", v)),
+    "RESTART_WARN": lambda v: bool(re.fullmatch(r"\d{1,4}( \d{1,4})*", v.strip())),
+}
 CONF_KEYS = ("JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT "
              "START_TIMEOUT BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE BACKUP_HOOK KEEP_RELEASES "
              "RESTART_WARN WEB_PORT WEB_BIND JVM_MODE").split()
@@ -104,11 +120,26 @@ def run(args, timeout=15):
         return 1, str(e)
 
 
+REQ = threading.local()  # język UI bieżącego żądania (nagłówek X-GTNH-Lang), dziedziczony przez zadania
+
+
+def ui_lang():
+    return getattr(REQ, "lang", None)
+
+
 def gtnh_argv(*args):
-    """Jako root: gtnh bezpośrednio. Inaczej przez mostek sudo z białą listą (gtnh-priv)."""
+    """Jako root: gtnh bezpośrednio. Inaczej przez mostek sudo z białą listą (gtnh-priv).
+    Komunikaty gtnh są w języku panelu: GTNH_LANG (root) albo --lang dla gtnh-priv."""
+    lang = ui_lang()
     if not hasattr(os, "geteuid") or os.geteuid() == 0:
-        return [GTNH, *args]
-    return ["sudo", "-n", GTNH_PRIV, *args]
+        return (["env", f"GTNH_LANG={lang}"] if lang else []) + [GTNH, *args]
+    return ["sudo", "-n", GTNH_PRIV, *(["--lang", lang] if lang else []), *args]
+
+
+def gtnh_msg(out):
+    """Tekst błędu z gtnh dla użytkownika: bez znaczników ✘/!/✔/› na początku linii."""
+    lines = [re.sub(r"^\s*[✘✔!›]\s*", "", l).strip() for l in (out or "").splitlines()]
+    return "\n".join(l for l in lines if l) or "błąd"
 
 
 def gtnh(*args, timeout=30):
@@ -390,6 +421,10 @@ class Rcon:
         self.key = cfg
 
     def cmd(self, command):
+        """Odpowiedź RCON dokładnie na tę komendę. Po komendzie idzie pakiet-znacznik
+        (typ 0, serwer odpowiada „Unknown request”): wszystko przed jego odpowiedzią
+        z numerem komendy to jej treść, stare pakiety z innym numerem są odrzucane.
+        Ponowne połączenie tylko przed wysłaniem, więc komenda nigdy nie wykona się dwa razy."""
         cfg = self.config()
         if not cfg:
             raise RconOff()
@@ -398,33 +433,42 @@ class Rcon:
                 try:
                     if self.sock is None or self.key != cfg:
                         self._connect(cfg)
-                    self.seq = self.seq % 100000 + 1
+                    self.seq = self.seq % 100000 + 2
                     self._send(self.seq, 2, command)
-                    _, _, body = self._read()
-                    while len(body.encode()) >= 4000 and len(body) < 200000:
-                        self.sock.settimeout(0.3)
-                        try:
-                            body += self._read()[2]
-                        except socket.timeout:
-                            break
-                        finally:
-                            self.sock.settimeout(5)
-                    return MCFMT.sub("", body)
                 except PermissionError:
                     raise
                 except (OSError, ConnectionError, struct.error):
-                    self._close()
+                    self._close()  # nic nie poszło: można spróbować jeszcze raz
                     if attempt:
                         raise
+                    continue
+                try:
+                    mark = self.seq + 1
+                    self._send(mark, 0, "")
+                    parts = []
+                    while True:
+                        pid, _, body = self._read()
+                        if pid == mark:
+                            break
+                        if pid == self.seq:
+                            parts.append(body)
+                    return MCFMT.sub("", "".join(parts))
+                except (OSError, ConnectionError, struct.error):
+                    self._close()  # komenda mogła się wykonać: nie powtarzamy
+                    raise
 
 
 RCON = Rcon()
 
 
+UNKNOWN_CMD = re.compile(r"^\s*(Unknown command|Nieznana komenda)", re.I)
+
+
 def server_cmd(command):
     """Komenda serwera: przez RCON (z odpowiedzią), inaczej przez konsolę."""
     try:
-        return True, RCON.cmd(command), "rcon"
+        out = RCON.cmd(command)
+        return not UNKNOWN_CMD.match(out), out, "rcon"
     except RconOff:
         pass
     except PermissionError as e:
@@ -971,7 +1015,7 @@ CLIENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}$", re.ASCII)
 PRISM_ADDR = re.compile(r"^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$", re.ASCII)
 PRISM_BASE = re.compile(r"^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$", re.ASCII)
 PRISM_STORED = (".jar", ".zip", ".png", ".ogg", ".jpg")
-PRISM_PRESERVE = {"servers.dat", "options.txt", "optionsof.txt", "optionsshaders.txt"}  # ustawienia gracza
+PRISM_PRESERVE = {"servers.dat", "options.txt", "optionsof.txt", "optionsnf.txt", "optionsshaders.txt"}  # ustawienia gracza
 PRISM_DEFAULTS = {"name": "", "java": "17", "server_name": "", "server_addr": "", "join": False,
                   "mem_min": 4096, "mem_max": 8192, "base_url": "", "token": "", "public": False}
 _PACK_KEYS, _PRISM_ZIP, _PRISM_META = {}, {}, {}
@@ -1436,7 +1480,12 @@ class Job:
                 return False
             self.name, self.label, self.output, self.rc, self.running, self.started = \
                 name, label, [], None, True, time.time()
-        threading.Thread(target=self._run, args=(args,), daemon=True).start()
+        lang = ui_lang()
+
+        def go():
+            REQ.lang = lang
+            self._run(args)
+        threading.Thread(target=go, daemon=True).start()
         return True
 
     def log(self, line):
@@ -1503,7 +1552,7 @@ ACTIONS = {
 ROLES = {"viewer": 1, "operator": 2, "admin": 3}
 LOGIN_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}$")
 PBKDF2_ITER = 600000
-SESSIONS = {}           # token -> {"user", "exp", "pw"} (pw = pw_changed z chwili logowania)
+SESSIONS = {}           # sha256(token) -> {"user", "exp", "pw"} (pw = pw_changed z chwili logowania)
 FAILS = {}              # "ip:<ip>" / "user:<login>" -> (liczba, zablokowane_do)
 AUTH_LOCK = threading.Lock()
 USERS_LOCK = threading.Lock()
@@ -1630,10 +1679,51 @@ def user_delete(users, login):
     drop_sessions(login)
 
 
+def skey(tok):
+    return hashlib.sha256((tok or "").encode()).hexdigest()
+
+
+def save_sessions():
+    """Zapis atomowy z prawami 0600. Błąd zapisu nie psuje logowania (sesja działa w pamięci)."""
+    with AUTH_LOCK:
+        now = time.time()
+        data = json.dumps({k: v for k, v in SESSIONS.items() if v["exp"] > now})
+    try:
+        d = os.path.dirname(SESSIONS_FILE) or "."
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".sessions-")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, SESSIONS_FILE)
+    except OSError:
+        pass
+
+
+def load_sessions():
+    try:
+        with open(SESSIONS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    now = time.time()
+    with AUTH_LOCK:
+        for k, v in data.items() if isinstance(data, dict) else ():
+            if isinstance(v, dict) and re.fullmatch(r"[0-9a-f]{64}", k) and v.get("exp", 0) > now and v.get("user"):
+                SESSIONS[k] = {"user": v["user"], "exp": v["exp"], "pw": v.get("pw")}
+
+
 def drop_sessions(login, keep=None):
+    keep = skey(keep) if keep else None
     with AUTH_LOCK:
         for k in [k for k, v in SESSIONS.items() if v["user"] == login and k != keep]:
             del SESSIONS[k]
+    save_sessions()
+
+
+def end_session(tok):
+    with AUTH_LOCK:
+        SESSIONS.pop(skey(tok), None)
+    save_sessions()
 
 
 def new_session(login, pw_changed):
@@ -1642,22 +1732,25 @@ def new_session(login, pw_changed):
         now = time.time()
         for k in [k for k, v in SESSIONS.items() if v["exp"] < now]:
             del SESSIONS[k]
-        SESSIONS[tok] = {"user": login, "exp": now + SESSION_TTL, "pw": pw_changed}
+        SESSIONS[skey(tok)] = {"user": login, "exp": now + SESSION_TTL, "pw": pw_changed}
+    save_sessions()
     return tok
 
 
 def session_user(tok):
     """(login, rola) albo None. Rola i blokada czytane z web.users przy każdym żądaniu,
     więc zmiany z panelu i z konsoli działają od razu."""
+    if not tok:
+        return None
+    k = skey(tok)
     with AUTH_LOCK:
-        s = SESSIONS.get(tok or "")
+        s = SESSIONS.get(k)
         if not s or s["exp"] < time.time():
             return None
         s = dict(s)
     u = load_users().get(s["user"])
     if not u or u.get("disabled") or u.get("pw_changed") != s["pw"] or u.get("role") not in ROLES:
-        with AUTH_LOCK:
-            SESSIONS.pop(tok, None)
+        end_session(tok)
         return None
     return s["user"], u["role"]
 
@@ -1867,6 +1960,8 @@ class Handler(BaseHTTPRequestHandler):
         return fn(q)
 
     def _handle(self, method):
+        lang = self.headers.get("X-GTNH-Lang", "")
+        REQ.lang = lang if lang in ("pl", "en") else None
         self.user = self.role = self.audit_name = None
         self.audit_target, self.status = "", 0
         try:
@@ -1920,8 +2015,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_post_logout(self, q):
         self._body()
-        with AUTH_LOCK:
-            SESSIONS.pop(self._token() or "", None)
+        end_session(self._token())
         audit(self.user, self.role, self.ip(), "logout", "", True)
         return self._send(200, {"ok": True}, extra={"Set-Cookie": self._cookie("", 0)})
 
@@ -1987,7 +2081,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_get_metrics(self, q):
         _, _, hist = METRICS.snapshot()
-        since = time.time() - int(q.get("range") or 3600)
+        try:
+            rng = min(max(int(q.get("range") or 3600), 60), 30 * 86400)
+        except ValueError:
+            raise ApiError(400, "nieprawidłowy zakres")
+        since = time.time() - rng
         return self._send(200, [h for h in hist if h["t"] >= since])
 
     def api_get_logs(self, q):
@@ -2004,7 +2102,9 @@ class Handler(BaseHTTPRequestHandler):
         if not c or "\n" in c or "\r" in c or len(c) > 256:  # = limit gtnh-priv
             raise ApiError(400, "nieprawidłowa komenda")
         ok, out, via = server_cmd(c)
-        return self._send(200 if ok else 500, {"ok": ok, "output": out, "via": via, "error": None if ok else out})
+        if not ok:
+            raise ApiError(400 if via == "rcon" else 500, (out.strip() if via == "rcon" else gtnh_msg(out)) or "błąd")
+        return self._send(200, {"ok": True, "output": out, "via": via})
 
     # --- jobs
     def api_post_action(self, q):
@@ -2101,13 +2201,22 @@ class Handler(BaseHTTPRequestHandler):
         global CONF
         changes = self._json().get("set") or {}
         errors = []
+        if not isinstance(changes, dict):
+            raise ApiError(400, "zły JSON")
         for k, v in changes.items():
-            if k not in CONF_KEYS or "\n" in str(v):
+            v = str(v).strip()
+            if k not in CONF_KEYS or "\n" in v or "\r" in v or len(v) > 1000:
                 errors.append(f"{k}: nieznany klucz")
                 continue
-            rc, out = gtnh("set", k, str(v))
+            if k in CONF_CHECK and not CONF_CHECK[k](v):
+                errors.append(f"{k}: nieprawidłowa wartość „{v[:40]}”")
+                continue
+        if errors:
+            raise ApiError(400, "; ".join(errors))
+        for k, v in changes.items():
+            rc, out = gtnh("set", k, str(v).strip())
             if rc:
-                errors.append(f"{k}: {out.strip()}")
+                errors.append(f"{k}: {gtnh_msg(out)}")
         CONF = load_conf()
         if errors:
             raise ApiError(400, "; ".join(errors))
@@ -2124,7 +2233,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "nieprawidłowy harmonogram")
         rc, out = gtnh("schedule", what, spec)
         if rc:
-            raise ApiError(400, out.strip())
+            raise ApiError(400, gtnh_msg(out))
         return self._send(200, {"ok": True})
 
     # --- backups
@@ -2153,13 +2262,14 @@ class Handler(BaseHTTPRequestHandler):
     def api_post_mods(self, q):
         d = self._json()
         op, val = d.get("op"), str(d.get("value", ""))
-        if op not in ("disable", "enable", "remove") or not val or "\n" in val or "/" in val.replace("1.7.10/", ""):
-            raise ApiError(400, "nieprawidłowa operacja")
+        if op not in ("disable", "enable", "remove") or not MOD_PATTERN.match(val):
+            raise ApiError(400, "nieprawidłowa operacja" if op not in ("disable", "enable", "remove")
+                           else "nieprawidłowa nazwa albo wzorzec (bez ukośników)")
         if op == "remove" and not JAR_NAME.match(val):
             raise ApiError(400, "to musi być plik .jar")
         rc, out = gtnh("mods", op, val)
         if rc:
-            raise ApiError(400, out.strip())
+            raise ApiError(400, gtnh_msg(out))
         return self._send(200, {"ok": True, "output": out})
 
     def api_put_mods_upload(self, q):
@@ -2181,7 +2291,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         if rc:
-            raise ApiError(400, out.strip())
+            raise ApiError(400, gtnh_msg(out))
         return self._send(200, {"ok": True, "output": out})
 
     # --- instancja Prism (packwiz)
@@ -2532,6 +2642,7 @@ def main():
     bind = CONF.get("WEB_BIND") or "0.0.0.0"
     if not os.path.exists(USERS_FILE) and hasattr(os, "geteuid") and os.geteuid() == 0:
         init_users()
+    load_sessions()
     if not load_users():
         print(f"Brak kont w {USERS_FILE} — utwórz: gtnh web user add <login> --role admin", flush=True)
     threading.Thread(target=METRICS.loop, daemon=True).start()

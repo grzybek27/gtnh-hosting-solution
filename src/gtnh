@@ -20,7 +20,7 @@ set -Eeuo pipefail
 shopt -s extglob
 umask 0002   # server/ and overlay/ are group-shared with the web dashboard
 
-GTNH_CLI_VERSION="0.1.0"
+GTNH_CLI_VERSION="1.0.0-rc.1"
 CONF_FILE="${GTNH_CONF:-/etc/gtnh/gtnh.conf}"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
@@ -1663,7 +1663,7 @@ self_update_release() {  # <version|latest> <force 0|1>
   tmp=$(mktemp -d)   # left in /tmp if we die; removed on success
   info "$(_t 'Downloading gtnh release (%s)…' "$want")"
   curl -fsSL --retry 3 "$url/SHA256SUMS" -o "$tmp/SHA256SUMS" && curl -fsSL --retry 3 "$url/SHA256SUMS.minisig" -o "$tmp/SHA256SUMS.minisig" \
-    || die "$(_t 'Failed to download SHA256SUMS from %s' "$url")"
+    || { [[ $want == latest ]] && warn "$(_t 'No stable release yet? Pre-releases install with: gtnh self-update --version X')"; die "$(_t 'Failed to download SHA256SUMS from %s' "$url")"; }
   minisign -Vq -P "$SIGN_PUBKEY" -m "$tmp/SHA256SUMS" -x "$tmp/SHA256SUMS.minisig" >/dev/null 2>&1 \
     || die "$(_t 'INVALID release SIGNATURE — nothing was installed. Please report this to the authors.')"
   ok "$(_t 'Release signature valid.')"
@@ -2470,6 +2470,7 @@ PL_MSG+=(
   ['Invalid backup tag: %s (lowercase letters and digits, starting with a letter)']='Nieprawidłowy tag backupu: %s (małe litery i cyfry, na początku litera)'
   ['Not confirmed: %s — no terminal, add -y to confirm.']='Nie potwierdzono: %s — brak terminala, dodaj -y, aby potwierdzić.'
   ['Unknown command: %s']='Nieznane polecenie: %s'
+  ['No stable release yet? Pre-releases install with: gtnh self-update --version X']='Brak stabilnego wydania? Wersje testowe zainstalujesz przez: gtnh self-update --version X'
   ['This backup has no overlay (made before overlay was included).']='Ten backup nie zawiera overlay (powstał, zanim overlay był dołączany).'
   ['Overlay restored. Previous overlay: %s']='Przywrócono overlay. Poprzedni overlay: %s'
   ['A pattern matches jar file names only, without a directory: %s']='Wzorzec dopasowuje tylko nazwy plików jar, bez katalogu: %s'

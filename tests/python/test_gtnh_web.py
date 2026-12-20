@@ -29,6 +29,7 @@ os.environ.update(
     GTNH_WEB_USERS=os.path.join(TMP, "web", "users.json"),
     GTNH_WEB_PASSWD=os.path.join(TMP, "web.passwd"),
     GTNH_WEB_CREDS=os.path.join(TMP, "gtnh-web.creds"),
+    GTNH_WEB_SESSIONS=os.path.join(TMP, "web", "sessions.json"),
     GTNH_BIN="/opt/gtnh/bin/gtnh",
     GTNH_PRIV="/opt/gtnh/bin/gtnh-priv",
     GTNH_WEB_HTML=os.path.join(REPO, "src", "gtnh-web.html"),
@@ -166,7 +167,7 @@ class SessionTests(unittest.TestCase):
 
     def test_expired_session(self):
         tok = self.login("ola")
-        web.SESSIONS[tok]["exp"] = time.time() - 1
+        web.SESSIONS[web.skey(tok)]["exp"] = time.time() - 1
         self.assertIsNone(web.session_user(tok))
 
     def _change(self, **kw):
@@ -766,6 +767,143 @@ class UnreadableConfigTests(unittest.TestCase):
             self.assertIsNone(web._sha(self.secret, False))
             with self.assertRaises(PermissionError):
                 web._sha(self.secret)
+
+
+# ------------------------------------------------------------- poprawki QA ---
+class FakeRconServer(threading.Thread):
+    """Minimalny serwer RCON jak w MC 1.7.10: typ 3 = login, 2 = komenda, inne = „Unknown request”.
+    Przed odpowiedzią na komendę wysyła stary pakiet (z innym numerem), jak po przerwanej komendzie."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        import socket as s
+        self.srv = s.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(1)
+        self.port = self.srv.getsockname()[1]
+        self.executed = []
+
+    @staticmethod
+    def pkt(pid, typ, body):
+        payload = web.struct.pack("<ii", pid, typ) + body.encode() + b"\x00\x00"
+        return web.struct.pack("<i", len(payload)) + payload
+
+    def run(self):
+        c, _ = self.srv.accept()
+        try:
+            while True:
+                n = web.struct.unpack("<i", web._recv(c, 4))[0]
+                d = web._recv(c, n)
+                pid, typ = web.struct.unpack("<ii", d[:8])
+                body = d[8:-2].decode()
+                if typ == 3:
+                    c.sendall(self.pkt(pid if body == "pw" else -1, 2, ""))
+                elif typ == 2:
+                    self.executed.append(body)
+                    c.sendall(self.pkt(pid - 7, 0, "Opped otto"))  # stara odpowiedź: musi zostać odrzucona
+                    out = "Unknown command. Try /help for a list of commands" if body == "nosuchcmd" else f"ok:{body}"
+                    c.sendall(self.pkt(pid, 0, out))
+                else:
+                    c.sendall(self.pkt(pid, 0, f"Unknown request {typ:x}"))
+        except (OSError, ConnectionError, web.struct.error):
+            pass
+        finally:
+            c.close()
+            self.srv.close()
+
+
+class QaFixTests(unittest.TestCase):
+    def test_rcon_matches_responses_and_flags_unknown(self):
+        fake = FakeRconServer()
+        fake.start()
+        r = web.Rcon()
+        with mock.patch.object(web.Rcon, "config", staticmethod(lambda: ("127.0.0.1", fake.port, "pw"))):
+            self.assertEqual(r.cmd("list"), "ok:list")
+            ok, out, via = (lambda: (web.UNKNOWN_CMD.match(r.cmd("nosuchcmd")) is None, None, "rcon"))()
+            self.assertFalse(ok)
+            self.assertEqual(r.cmd("say hi"), "ok:say hi")
+        self.assertEqual(fake.executed, ["list", "nosuchcmd", "say hi"])  # każda komenda dokładnie raz
+        r._close()
+
+    def test_gtnh_msg_strips_markers(self):
+        self.assertEqual(web.gtnh_msg("\u2718 HEAP: invalid value\n"), "HEAP: invalid value")
+        self.assertEqual(web.gtnh_msg("! warn\n\u2714 done"), "warn\ndone")
+
+    def test_conf_checks(self):
+        bad = {"HEAP": "banana", "GC": "foo", "BACKUP_KEEP": "-5", "WEB_PORT": "99999", "JVM_MODE": "x",
+               "RESTART_WARN": "5;rm", "BACKUP_ZSTD_LEVEL": "30"}
+        for k, v in bad.items():
+            self.assertFalse(web.CONF_CHECK[k](v), (k, v))
+        good = {"HEAP": "10G", "GC": "zgc", "BACKUP_KEEP": "14", "WEB_PORT": "8080", "JAVA_VERSION": "25",
+                "RESTART_WARN": "300 60 30 10 5", "WEB_BIND": "0.0.0.0"}
+        for k, v in good.items():
+            self.assertTrue(web.CONF_CHECK[k](v), (k, v))
+
+    def test_lang_passed_to_gtnh(self):
+        web.REQ.lang = "pl"
+        try:
+            with mock.patch.object(web.os, "geteuid", create=True, return_value=999):
+                self.assertEqual(web.gtnh_argv("check"), ["sudo", "-n", web.GTNH_PRIV, "--lang", "pl", "check"])
+            with mock.patch.object(web.os, "geteuid", create=True, return_value=0):
+                self.assertEqual(web.gtnh_argv("check"), ["env", "GTNH_LANG=pl", web.GTNH, "check"])
+        finally:
+            web.REQ.lang = None
+
+    def test_job_inherits_lang(self):
+        seen = []
+        web.REQ.lang = "en"
+        try:
+            job = web.Job()
+            job.start("t", "t", lambda log: seen.append(web.ui_lang()))
+            for _ in range(100):
+                if not job.running:
+                    break
+                time.sleep(0.01)
+        finally:
+            web.REQ.lang = None
+        self.assertEqual(seen, ["en"])
+
+    def test_sessions_survive_restart(self):
+        reset_auth()
+        make_users(ola="viewer")
+        tok = web.new_session("ola", web.load_users()["ola"]["pw_changed"])
+        self.assertNotIn(tok, read_text(web.SESSIONS_FILE))      # na dysku tylko skrót
+        web.SESSIONS.clear()                                      # „restart”
+        web.load_sessions()
+        self.assertEqual(web.session_user(tok), ("ola", "viewer"))
+        web.end_session(tok)
+        web.SESSIONS.clear()
+        web.load_sessions()
+        self.assertIsNone(web.session_user(tok))
+
+
+class QaEndToEndTests(unittest.TestCase):
+    """Serwer i logowanie jak w EndToEndTests (bez ponownego uruchamiania jego testów)."""
+    setUpClass = classmethod(EndToEndTests.setUpClass.__func__)
+    tearDownClass = classmethod(EndToEndTests.tearDownClass.__func__)
+    setUp, req, login = EndToEndTests.setUp, EndToEndTests.req, EndToEndTests.login
+
+    def test_metrics_bad_range(self):
+        ck = self.login("ola")
+        self.assertEqual(self.req("GET", "/api/metrics?range=abc", cookie=ck)[0], 400)
+        self.assertEqual(self.req("GET", "/api/metrics?range=60", cookie=ck)[0], 200)
+
+    def test_gtnhconf_rejects_bad_values_before_calling_gtnh(self):
+        ck = self.login("admin")
+        with mock.patch.object(web, "gtnh", return_value=(0, "")) as g:
+            st, body, _ = self.req("POST", "/api/gtnhconf", {"set": {"HEAP": "banana", "WEB_PORT": "99999"}}, cookie=ck)
+        self.assertEqual(st, 400)
+        self.assertIn("HEAP", body["error"])
+        g.assert_not_called()
+
+    def test_mods_pattern_matches_priv(self):
+        ck = self.login("admin")
+        with mock.patch.object(web, "gtnh", return_value=(0, "")) as g:
+            st, _, _ = self.req("POST", "/api/mods", {"op": "disable", "value": "1.7.10/x*"}, cookie=ck)
+            self.assertEqual(st, 400)
+            g.assert_not_called()
+            st, _, _ = self.req("POST", "/api/mods", {"op": "disable", "value": "journeymap*"}, cookie=ck)
+            self.assertEqual(st, 200)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-21
+
 First public release candidate.
 
 ### Installer

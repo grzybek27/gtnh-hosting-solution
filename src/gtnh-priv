@@ -57,6 +57,12 @@ validate() {
       nargs 3; [[ ${a[1]} == capture && ${a[2]} == --all ]] || refuse "bad config call" ;;
     cmd)
       nargs 2; is_text "${a[1]}" 256 || refuse "bad console command" ;;
+    profile)
+      case $n in
+        2) [[ ${a[1]} == health || ${a[1]} == cancel || ${a[1]} =~ ^[1-9][0-9]{1,2}$ ]] || refuse "bad profile call" ;;
+        3) [[ ${a[1]} =~ ^[1-9][0-9]{1,2}$ && ${a[2]} == --local ]] || refuse "bad profile call" ;;
+        *) refuse "bad profile call" ;;
+      esac ;;
     set)
       nargs 3
       [[ $SET_KEYS == *" ${a[1]} "* ]] || refuse "key not allowed"

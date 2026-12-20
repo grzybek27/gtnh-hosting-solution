@@ -114,3 +114,11 @@ refused() { ARGS=("$@"); ARGV=("$@"); run validate; [ "$status" -eq 64 ] || { ec
   refused --run start
   refused
 }
+
+@test "profile: health, cancel and bounded durations only" {
+  allowed profile health; allowed profile cancel
+  allowed profile 60; allowed profile 600 --local
+  refused profile; refused profile 5; refused profile 6000
+  refused profile 60 --upload; refused profile -1; refused profile 60 --local x
+  allowed schedule update '*-*-* 04:00'; allowed schedule update off
+}

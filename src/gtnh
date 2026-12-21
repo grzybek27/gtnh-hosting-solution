@@ -1229,7 +1229,7 @@ cmd_update() {
     info "$(_t 'The first start after the update confirms block ID changes automatically (fml.queryResult=confirm).')"
   fi
   prune_releases
-  rm -f "$STATE/autoupdate-failed"   # an admin (or the night run) has taken over
+  rm -f "$STATE/autoupdate-failed"   # an admin (or the scheduled run) has taken over
   [[ -n $cur ]] && history_add "$cur" "$final" ok
   ok "$(_t 'GTNH %s installed.' "${cur:+$cur → }$final")"
   if (( ! nostart )) && { (( was )) || [[ -z $cur ]]; }; then server_start; fi
@@ -1289,7 +1289,7 @@ cmd__autoupdate() {
   local b
   b=$(find "$BACKUP_DIR" -maxdepth 1 -name "gtnh-*-$cur-update.tar.zst" -newermt "@$t0" -printf '%f\n' | sort -r | head -n1)
   if [[ $(state_get version || true) != "$cur" && -n $b ]]; then
-    state_set autoupdate-failed "$final"   # a download error is retried next night; a bad start is not
+    state_set autoupdate-failed "$final"   # a download error is retried on the next run; a bad start is not
     warn "$(_t 'Rolling back to %s.' "$cur")"
     server_stop now || true
     ( ASSUME_YES=1; cmd_rollback ) || { warn "$(_t 'Rollback failed — check: gtnh status, gtnh backup list')"; exit 1; }

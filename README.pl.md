@@ -162,7 +162,7 @@ Dostęp:
 
 W *Publiczny adres panelu* wpisz adres, którego używają gracze (np. `https://mc.example.pl`). Trafia do wszystkich linków i do ich instancji. Jeśli zostawisz go pustym, panel użyje adresu, pod którym go otworzyłeś; za zaufanym reverse proxy (`WEB_TRUST_PROXY=yes`) to adres `https://` z proxy, nigdy IP kontenera. Adres serwera w instancji to sama domena bez portu, gdy adres jest HTTPS albo gra działa na porcie 25565, więc rekord SRV w DNS może wskazać graczom właściwy port.
 
-**Przebudowa automatyczna:** po aktualizacji GTNH (ręcznej albo nocnej) panel sam przebudowuje paczkę klienta w tle, więc gracze przy następnym starcie dostają pasującego klienta. Wyłączysz to na stronie **Aktualizacje**. Zmiany modów i configów klienta dalej czekają na *Zbuduj teraz*, żeby paczka nie budowała się po każdym wgranym pliku. Nieudana automatyczna budowa nie jest ponawiana aż do kolejnej wersji albo ręcznej budowy.
+**Przebudowa automatyczna:** po aktualizacji GTNH (ręcznej albo automatycznej) panel sam przebudowuje paczkę klienta w tle, więc gracze przy następnym starcie dostają pasującego klienta. Wyłączysz to na stronie **Aktualizacje**. Zmiany modów i configów klienta dalej czekają na *Zbuduj teraz*, żeby paczka nie budowała się po każdym wgranym pliku. Nieudana automatyczna budowa nie jest ponawiana aż do kolejnej wersji albo ręcznej budowy.
 
 Zanim włączysz publiczne pobieranie, sprawdź licencje dodanych modów: część autorów nie pozwala na ich rozpowszechnianie.
 
@@ -178,7 +178,7 @@ Zanim włączysz publiczne pobieranie, sprawdź licencje dodanych modów: częś
 gtnh check          # czy jest nowa wersja GTNH / Javy / gtnh
 gtnh update --dry-run   # plan aktualizacji: co się zmieni i co wymaga uwagi (nic nie zmienia)
 gtnh update         # najnowsza stabilna (albo: gtnh update 2.9.3 | URL | plik.zip)
-gtnh update --reinstall   # wgraj ponownie bieżącą wersję (np. po zablokowanej nocnej aktualizacji)
+gtnh update --reinstall   # wgraj ponownie bieżącą wersję (np. po zablokowanej automatycznej aktualizacji)
 gtnh rollback       # powrót do poprzedniej wersji wraz ze światem sprzed aktualizacji
 gtnh java update    # aktualizacja Javy (poprawki bezpieczeństwa)
 gtnh self-update    # aktualizacja samego narzędzia
@@ -204,15 +204,15 @@ gtnh self-update    # aktualizacja samego narzędzia
 
 **Kanał beta:** przed wydaniem GTNH publikuje bety i kandydatów na wydanie następnej wersji (np. `2.9.0-beta-2`, `2.9.0-RC-1`). `gtnh update beta` instaluje najnowsze z nich: najnowszy RC, a jeśli go nie ma, najnowszą betę. Gdy nie ma żadnego, instaluje najnowszą wersję stabilną. `gtnh set PACK_CHANNEL beta` sprawia, że `gtnh update` i `gtnh check` stale śledzą bety; `stable` (domyślnie) nigdy ich nie proponuje. Można też podać konkretną: `gtnh update 2.9.0-RC-1`. Wydania testowe mogą mieć błędy. Najpierw powstaje zwykły backup aktualizacji, a `gtnh rollback` przywraca poprzednią wersję razem ze światem.
 
-**Nocna automatyczna aktualizacja (opcjonalna):** `gtnh schedule update '*-*-* 04:00'` (`off` wyłącza). Co noc sprawdza nową paczkę i instaluje ją tylko, gdy spełnione są oba warunki:
+**Automatyczna aktualizacja (opcjonalna):** `gtnh schedule update '*-*-* 04:00'` (`off` wyłącza; dowolny kalendarz systemd, np. `Mon *-*-* 05:00`). Przy każdym zaplanowanym uruchomieniu sprawdza nową paczkę i instaluje ją tylko, gdy spełnione są oba warunki:
 - nowa wersja jest w tej samej linii (2.9.2 → 2.9.3; na kanale beta także 2.9.0-beta-1 → 2.9.0-RC-1). Nowa linia wersji (2.9 → 2.10) migruje świat, więc tylko ją zgłasza i zostawia Tobie;
 - serwer działa.
 
-Gracze dostają zwykłe ostrzeżenia o restarcie. Najpierw powstaje backup aktualizacji. Potem serwer musi zgłosić gotowość w czasie `START_TIMEOUT`. Jeśli tego nie zrobi, aktualizacja jest wycofywana z tego backupu, a serwer startuje na starej wersji. Tej wersji nie próbuje ponownie, dopóki nie zaktualizujesz ręcznie. Błąd pobierania jest po prostu ponawiany następnej nocy. Wyniki: `journalctl -u gtnh-update`. Zaplanowane backupy i restarty czekają na trwającą aktualizację.
+Gracze dostają zwykłe ostrzeżenia o restarcie. Najpierw powstaje backup aktualizacji. Potem serwer musi zgłosić gotowość w czasie `START_TIMEOUT`. Jeśli tego nie zrobi, aktualizacja jest wycofywana z tego backupu, a serwer startuje na starej wersji. Tej wersji nie próbuje ponownie, dopóki nie zaktualizujesz ręcznie. Błąd pobierania jest po prostu ponawiany przy kolejnym zaplanowanym uruchomieniu. Wyniki: `journalctl -u gtnh-update`. Zaplanowane backupy i restarty czekają na trwającą aktualizację.
 
 **Downgrade jest zablokowany**, gdy istnieje świat: świat zapisany przez nowszą paczkę zwykle nie wczyta się w starszej (mapy ID bloków i przedmiotów), a FML potrafi uznać go za „utterly corrupted”. Użyj `gtnh rollback`, który przywraca świat sprzed aktualizacji. Blokadę omija `--force`, ale panel WWW nigdy go nie przekaże.
 
-**Ponowna instalacja i historia:** `gtnh update --reinstall [WERSJA]` wgrywa wersję ponownie, nawet jeśli jest już zainstalowana, i zdejmuje blokadę po nieudanej nocnej próbie. Nigdy nie pozwala na downgrade. Każda aktualizacja, nieudana nocna próba i cofnięcie trafia do `/opt/gtnh/state/update-history`: czas, wersje, wynik i czy ręcznie, czy automatycznie. Panel pokazuje tę historię na stronie **Aktualizacje**.
+**Ponowna instalacja i historia:** `gtnh update --reinstall [WERSJA]` wgrywa wersję ponownie, nawet jeśli jest już zainstalowana, i zdejmuje blokadę po nieudanej automatycznej próbie. Nigdy nie pozwala na downgrade. Każda aktualizacja, nieudana automatyczna próba i cofnięcie trafia do `/opt/gtnh/state/update-history`: czas, wersje, wynik i czy ręcznie, czy automatycznie. Panel pokazuje tę historię na stronie **Aktualizacje**.
 
 ### Próba aktualizacji na klonie
 
@@ -253,7 +253,7 @@ gtnh backup list
 gtnh backup restore latest    # albo nazwa pliku; obecny stan trafia do server.pre-restore-*
 gtnh schedule backup '*-*-* 05:00'    # codziennie o 5:00, trzyma 14 ostatnich (domyślnie wyłączone; instalator: GTNH_BACKUP_TIMER=yes)
 gtnh schedule restart '*-*-* 04:30'   # opcjonalny codzienny restart z ostrzeżeniem
-gtnh schedule update '*-*-* 04:00'    # opcjonalna nocna aktualizacja GTNH z automatycznym wycofaniem (zob. Aktualizacje)
+gtnh schedule update '*-*-* 04:00'    # opcjonalna automatyczna aktualizacja GTNH wg harmonogramu, z wycofaniem (zob. Aktualizacje)
 ```
 
 Backup pomija mody i biblioteki, bo odtwarza się je z paczki i overlay. Dzięki temu jest mały i szybki. Działa z niskim priorytetem CPU/IO, żeby nie zabierać zasobów serwerowi.

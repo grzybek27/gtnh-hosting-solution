@@ -6,12 +6,12 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ### Added
 - GTNH beta channel: `gtnh update beta`, or `PACK_CHANNEL=beta` to follow betas and release candidates of the next version; explicit pre-release versions are found under `ServerPacks/betas/`.
-- Nightly automatic GTNH update (`gtnh schedule update`), opt-in: same version line only, rolls back to the pre-update backup if the new version does not start.
+- Automatic GTNH update on a schedule (`gtnh schedule update`), opt-in: same version line only, rolls back to the pre-update backup if the new version does not start.
 - Panel: release channel setting (Updates page); client packs for betas and RCs.
-- `gtnh update --reinstall [VERSION]`: install a version again or retry past a blocked nightly update (never a downgrade).
-- Panel **Updates** page: GTNH version and channel, update now, force (reinstall), roll back, update history, nightly update, client pack auto-build, gtnh and Java updates.
+- `gtnh update --reinstall [VERSION]`: install a version again or retry past a blocked automatic update (never a downgrade).
+- Panel **Updates** page: GTNH version and channel, update now, force (reinstall), roll back, update history, automatic update, client pack auto-build, gtnh and Java updates.
 - Client pack rebuilds itself in the background after a GTNH version change (switchable); links use the public HTTPS address seen through a trusted reverse proxy.
-- Update history in `state/update-history` (updates, failed nightly attempts, rollbacks; manual or automatic).
+- Update history in `state/update-history` (updates, failed automatic attempts, rollbacks; manual or automatic).
 - `gtnh profile [SECONDS] [--local] | health | cancel`: lag profile and health report with spark (GTNH 2.9.3+).
 
 ### Security

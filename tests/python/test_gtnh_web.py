@@ -248,6 +248,7 @@ EXPECTED_ROLE = {
     "api_get_users": "admin", "api_post_users": "admin", "api_get_audit": "admin",
     "api_get_props": "admin", "api_post_props": "admin", "api_post_rcon_setup": "admin",
     "api_get_gtnhconf": "admin", "api_post_gtnhconf": "admin", "api_post_jvm_custom": "admin",
+    "api_post_proxy_trust": "admin",
     "api_post_schedule": "admin",
     "api_get_backups_download": "admin", "api_post_backups_delete": "admin",
     "api_post_mods": "admin", "api_put_mods_upload": "admin",
@@ -1338,6 +1339,88 @@ class QaFixTests(unittest.TestCase):
         web.SESSIONS.clear()
         web.load_sessions()
         self.assertIsNone(web.session_user(tok))
+
+
+class ProxyConfTests(unittest.TestCase):
+    """Reverse proxy z panelu: walidacja, zapis przez gtnh set, przeładowanie CONF bez restartu."""
+    setUpClass = classmethod(EndToEndTests.setUpClass.__func__)
+    tearDownClass = classmethod(EndToEndTests.tearDownClass.__func__)
+    setUp, req, login = EndToEndTests.setUp, EndToEndTests.req, EndToEndTests.login
+    FWD = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https"}
+
+    def fake_set(self):
+        """gtnh set jak w prawdziwym gtnh: podmienia linię KLUCZ="wartość" w gtnh.conf."""
+        path = web.CONF_FILE
+        before = read_text(path) if os.path.exists(path) else ""
+
+        def restore():
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(before)
+            web.CONF = web.load_conf()
+        self.addCleanup(restore)
+        calls = []
+
+        def gtnh(*args, timeout=30):
+            calls.append(args)
+            if args[0] == "set":
+                k, v = args[1], args[2]
+                lines = [l for l in read_text(path).splitlines() if not l.startswith(k + "=")] if os.path.exists(path) else []
+                lines.append(f'{k}="{v}"')
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+            return 0, ""
+        return mock.patch.object(web, "gtnh", gtnh), calls
+
+    def test_validation(self):
+        ok, bad = web.CONF_CHECK["WEB_PROXY_FROM"], web.CONF_CHECK["WEB_TRUST_PROXY"]
+        for v in ("", "192.168.8.195", "10.0.0.1 10.0.0.2", "10.0.0.1,10.0.0.2", "::1 fd00::5"):
+            self.assertTrue(ok(v), v)
+        for v in ("evil.example", "1.2.3.4;rm -rf /", "1.2.3.999", "10.0.0.0/8", " ".join(f"10.0.0.{i}" for i in range(17))):
+            self.assertFalse(ok(v), v)
+        self.assertTrue(bad("yes") and bad("no"))
+        self.assertFalse(bad("true"))
+        self.assertEqual(web.proxy_list("10.0.0.1, 10.0.0.1,10.0.0.2"), ["10.0.0.1", "10.0.0.2"])
+
+    def test_bad_values_never_reach_gtnh(self):
+        ck = self.login("admin")
+        with mock.patch.object(web, "gtnh", return_value=(0, "")) as g:
+            st, body, _ = self.req("POST", "/api/gtnhconf", {"set": {"WEB_PROXY_FROM": "1.2.3.4; reboot"}}, cookie=ck)
+            self.assertEqual(st, 400)
+            st, body, _ = self.req("POST", "/api/gtnhconf", {"set": {"WEB_TRUST_PROXY": "maybe"}}, cookie=ck)
+            self.assertEqual(st, 400)
+        g.assert_not_called()
+
+    def test_save_reloads_conf_without_restart(self):
+        ck = self.login("admin")
+        patcher, calls = self.fake_set()
+        with patcher:
+            self.assertIsNotNone(self.req("GET", "/api/me", cookie=ck, headers=self.FWD)[1]["proxy_untrusted"])
+            st, body, _ = self.req("POST", "/api/gtnhconf", {"set": {"WEB_TRUST_PROXY": "yes",
+                                                                    "WEB_PROXY_FROM": "127.0.0.1,127.0.0.1, 10.0.0.9"}}, cookie=ck)
+            self.assertEqual(st, 200, body)
+        self.assertIn(("set", "WEB_PROXY_FROM", "127.0.0.1 10.0.0.9"), calls)     # zapis w jednej postaci
+        self.assertEqual(web.CONF["WEB_TRUST_PROXY"], "yes")
+        self.assertIsNone(self.req("GET", "/api/me", cookie=ck, headers=self.FWD)[1]["proxy_untrusted"])
+        conn = self.req("GET", "/api/gtnhconf", cookie=ck, headers=self.FWD)
+        self.assertEqual(conn[1]["conn"], {"peer": "127.0.0.1", "forwarded": True, "trusted": True})
+        self.assertNotIn("203.0.113.7", json.dumps(conn[1]["conn"]))
+
+    def test_trust_this_proxy_button(self):
+        patcher, calls = self.fake_set()
+        with patcher, mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": "10.0.0.9"}):
+            for user in ("kuba", "ola"):                                  # tylko admin
+                ck = self.login(user)
+                self.assertEqual(self.req("POST", "/api/proxy/trust", {}, cookie=ck, headers=self.FWD)[0], 403)
+            ck = self.login("admin")
+            st, body, _ = self.req("POST", "/api/proxy/trust", {}, cookie=ck)            # bez nagłówków proxy
+            self.assertEqual(st, 400)
+            self.assertEqual(calls, [])
+            st, body, _ = self.req("POST", "/api/proxy/trust", {}, cookie=ck, headers=self.FWD)
+            self.assertEqual(st, 200, body)
+        # IP z gniazda dopisane do istniejącej listy, nigdy adres z X-Forwarded-For
+        self.assertEqual(calls, [("set", "WEB_PROXY_FROM", "10.0.0.9 127.0.0.1"), ("set", "WEB_TRUST_PROXY", "yes")])
+        self.assertEqual((body["proxy_from"], body["trusted"]), ("10.0.0.9 127.0.0.1", True))
+        self.assertTrue(self.req("GET", "/api/me", cookie=ck, headers=self.FWD)[1]["proxy_untrusted"] is None)
 
 
 class QaEndToEndTests(unittest.TestCase):

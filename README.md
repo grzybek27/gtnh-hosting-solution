@@ -136,6 +136,8 @@ The proxy handles certificates, and the panel stays on HTTP on the internal netw
    ```
 4. Optionally, block direct access: use the Proxmox firewall on the GTNH container so port 8080 is open only to the proxy's IP. (`gtnh set WEB_BIND 127.0.0.1` works only when the proxy runs inside the same container: each LXC has its own network.)
 
+The same two settings are in the panel under **Configuration → Panel** (they take effect at once, without a restart). When the panel sees requests from a proxy it does not trust, it shows the admin a warning with a **Trust this proxy** button that adds that proxy's address.
+
 Without `WEB_TRUST_PROXY=yes` the panel ignores `X-Forwarded-*` headers, so nobody can spoof a different IP address.
 
 Forward the whole host, not only `/api/`. Players' launchers download the client pack from `/client/` and `/prism/`. If you turn on public pack download, set `WEB_TRUST_PROXY=yes` so the rate limit counts real player IPs instead of the proxy's.

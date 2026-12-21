@@ -20,6 +20,7 @@ import fnmatch
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -69,10 +70,29 @@ CONF_CHECK = {
     "WEB_PORT": _INT(1, 65535),
     "WEB_BIND": lambda v: bool(re.fullmatch(r"[0-9.]{7,15}|[0-9A-Fa-f:]{2,39}", v)),
     "RESTART_WARN": lambda v: bool(re.fullmatch(r"\d{1,4}( \d{1,4})*", v.strip())),
+    "WEB_TRUST_PROXY": lambda v: v in ("yes", "no"),
+    "WEB_PROXY_FROM": lambda v: proxy_list(v) is not None,
 }
+
+
+def proxy_list(v):
+    """„IP IP,IP” → lista adresów IP (bez duplikatów) albo None, gdy coś nie jest adresem IP.
+    Ten sam zakres co w gtnh: do 16 adresów oddzielonych spacją lub przecinkiem; puste = nikt."""
+    items = [x for x in re.split(r"[ ,]+", str(v).strip()) if x]
+    if len(items) > 16:
+        return None
+    out = []
+    for x in items:
+        try:
+            ip = str(ipaddress.ip_address(x))
+        except ValueError:
+            return None
+        if ip not in out:
+            out.append(ip)
+    return out
 CONF_KEYS = ("JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT "
              "START_TIMEOUT BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE BACKUP_HOOK KEEP_RELEASES "
-             "RESTART_WARN WEB_PORT WEB_BIND JVM_MODE PACK_CHANNEL").split()
+             "RESTART_WARN WEB_PORT WEB_BIND JVM_MODE PACK_CHANNEL WEB_TRUST_PROXY WEB_PROXY_FROM").split()
 DIMS = {0: "Overworld", -1: "Nether", 1: "End"}
 SESSION_TTL = 7 * 86400
 
@@ -190,6 +210,7 @@ MSG_EN = {
     'to nie jest config manualny': 'this is not a manual config',
     'to ostatni administrator': 'this is the last administrator',
     'trwa inna operacja': 'another operation is running',
+    'to połączenie nie przychodzi przez niezaufane proxy': 'this connection does not come through an untrusted proxy',
     'trwa budowanie paczki, spróbuj po jego zakończeniu': 'the client pack is being built, try again when it finishes',
     'za duże żądanie': 'request too large',
     'za dużo zapytań': 'too many requests',
@@ -2204,6 +2225,7 @@ PERMS = {
     "api_get_users": "admin", "api_get_audit": "admin",
     "api_get_prism": "viewer", "api_get_prism_download": "viewer",
     "api_get_profile": "admin", "api_post_profile_cancel": "operator", "api_get_updates": "admin",
+    "api_post_proxy_trust": "admin",
 }
 OPERATOR_ACTIONS = {"start", "stop", "restart", "stop-now", "restart-now", "backup", "check", "doctor", "profile-health"}
 
@@ -2464,6 +2486,29 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return None if self._peer_trusted() else self.client_address[0]
 
+    def conn_info(self):
+        """Skąd przyszło to żądanie (IP z gniazda) i czy przez proxy; bez echa nagłówków."""
+        fwd = bool(self.headers.get("X-Forwarded-For") or self.headers.get("X-Forwarded-Proto"))
+        return {"peer": self.client_address[0], "forwarded": fwd, "trusted": self._peer_trusted()}
+
+    def api_post_proxy_trust(self, q):
+        """„Ufaj temu proxy”: dopisuje IP nadawcy (z gniazda, nie z nagłówków) do WEB_PROXY_FROM
+        i włącza WEB_TRUST_PROXY. Tylko gdy żądanie naprawdę przyszło przez proxy (X-Forwarded-*)."""
+        global CONF
+        self._json()
+        peer = self.proxy_untrusted()
+        if not peer:
+            raise ApiError(400, "to połączenie nie przychodzi przez niezaufane proxy")
+        cur = proxy_list(CONF.get("WEB_PROXY_FROM", "")) or []
+        new = " ".join(cur + [peer] if peer not in cur else cur)
+        for k, v in (("WEB_PROXY_FROM", new), ("WEB_TRUST_PROXY", "yes")):
+            rc, out = gtnh("set", k, v)
+            if rc:
+                CONF = load_conf()
+                raise ApiError(400, f"{k}: {gtnh_msg(out)}")
+        CONF = load_conf()
+        return self._send(200, {"ok": True, "proxy_from": CONF.get("WEB_PROXY_FROM", ""), "trusted": self._peer_trusted()})
+
     def api_get_me(self, q):
         me = {"ok": True, "user": self.user, "role": self.role}
         if self.role == "admin":
@@ -2624,6 +2669,7 @@ class Handler(BaseHTTPRequestHandler):
         CONF = load_conf()
         _, jvm = gtnh("jvm", timeout=20)
         return self._send(200, {"values": {k: CONF.get(k, "") for k in CONF_KEYS}, "jvm": jvm.strip(),
+                                "conn": self.conn_info(),
                                 "pack_args": read(os.path.join(CONF["STATE"], "pack-jvm.args")).strip(),
                                 "custom_args": read(CONF["JVM_CUSTOM_FILE"]).strip(),
                                 "mem_total": meminfo().get("MemTotal"), "cores": os.cpu_count()})
@@ -2658,6 +2704,8 @@ class Handler(BaseHTTPRequestHandler):
                 continue
         if errors:
             raise ApiError(400, "; ".join(errors))
+        if "WEB_PROXY_FROM" in changes:          # zapis w jednej postaci: „IP IP”
+            changes["WEB_PROXY_FROM"] = " ".join(proxy_list(changes["WEB_PROXY_FROM"]))
         for k, v in changes.items():
             rc, out = gtnh("set", k, str(v).strip())
             if rc:

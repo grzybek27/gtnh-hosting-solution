@@ -138,6 +138,8 @@ Certyfikaty obsługuje proxy, a panel zostaje na HTTP w sieci wewnętrznej.
    ```
 4. Opcjonalnie zamknij bezpośredni dostęp: zaporą Proxmox na kontenerze GTNH otwórz port 8080 tylko dla IP proxy. (`gtnh set WEB_BIND 127.0.0.1` działa tylko wtedy, gdy proxy jest w tym samym kontenerze: każdy LXC ma własną sieć.)
 
+Te same dwa ustawienia są w panelu w **Konfiguracja → Panel** (działają od razu, bez restartu). Gdy panel widzi żądania od proxy, któremu nie ufa, pokazuje adminowi ostrzeżenie z przyciskiem **Ufaj temu proxy**, który dopisuje adres tego proxy.
+
 Bez `WEB_TRUST_PROXY=yes` panel ignoruje nagłówki `X-Forwarded-*`, więc nikt nie może podszyć się pod inny adres IP.
 
 Przekieruj cały host, nie tylko `/api/`. Launchery graczy pobierają paczkę klienta z `/client/` i `/prism/`. Jeśli włączysz publiczne pobieranie paczki, ustaw `WEB_TRUST_PROXY=yes`, żeby limit zapytań liczył prawdziwe IP graczy, a nie adres proxy.

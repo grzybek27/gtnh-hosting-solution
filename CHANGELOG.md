@@ -10,6 +10,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Panel: release channel setting (Updates page); client packs for betas and RCs.
 - `gtnh update --reinstall [VERSION]`: install a version again or retry past a blocked automatic update (never a downgrade).
 - Panel **Updates** page: GTNH version and channel, update now, force (reinstall), roll back, update history, automatic update, client pack auto-build, gtnh and Java updates.
+- Panel: reverse proxy trust under Configuration → Panel, and a "Trust this proxy" button in the warning shown when an untrusted proxy is detected.
 - Client pack rebuilds itself in the background after a GTNH version change (switchable); links use the public HTTPS address seen through a trusted reverse proxy.
 - Update history in `state/update-history` (updates, failed automatic attempts, rollbacks; manual or automatic).
 - `gtnh profile [SECONDS] [--local] | health | cancel`: lag profile and health report with spark (GTNH 2.9.3+).

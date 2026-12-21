@@ -2,6 +2,7 @@
 <html lang="pl">
 <head>
 <meta charset="utf-8">
+<script>try { const a = localStorage.getItem("gtnh-accent"); if (a) document.documentElement.dataset.accent = a; } catch (e) {}</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GTNH panel</title>
 <meta name="claude:search" content="Panel administracyjny serwera Minecraft GT New Horizons. Pokazuje stan serwera, TPS, graczy i zużycie zasobów na wykresach, daje konsolę, przeglądarkę i edytor plików, ustawienia serwera, JVM i RCON, mody oraz backupy. Ciemny interfejs z menu po lewej, w stylu paneli do hostingu gier.">
@@ -10,13 +11,26 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:light dark;
-  --bg:light-dark(#eef2f7,#08111d);--side:light-dark(#ffffff,#0b1726);--card:light-dark(#ffffff,#0f1d30);--card2:light-dark(#f4f7fb,#132540);
-  --line:light-dark(#dde4ee,#1c3150);--ink:light-dark(#10223a,#e6eef8);--dim:light-dark(#5b6b82,#8ea3bf);--faint:light-dark(#8b99ad,#5d7394);
-  --acc:light-dark(#1a8fd0,#4fb3e8);--acc-ink:light-dark(#ffffff,#06121f);--hot:#ff7a1a;
-  --ok:light-dark(#1f8f45,#3fca6b);--warn:light-dark(#b7791f,#e3a72f);--bad:light-dark(#d1342f,#f8605a);
-  --ok-bg:light-dark(#e3f6ea,#0f2e22);--warn-bg:light-dark(#fbf0dc,#33270f);--bad-bg:light-dark(#fde6e5,#3a1618);--acc-bg:light-dark(#e1f1fb,#10304d);
-  --term:light-dark(#0d1a2b,#050b14);--term-ink:#d5e3f3;
+  /* motyw domyślny „GregTech”: grafit + pomarańcz; inne akcenty niżej (data-accent, wybór w panelu bocznym) */
+  --bg:light-dark(#f4f4f2,#0d0e11);--side:light-dark(#ffffff,#121317);--card:light-dark(#ffffff,#17191e);--card2:light-dark(#f7f7f5,#1d2027);
+  --line:light-dark(#e4e4e0,#272a32);--ink:light-dark(#17181c,#ececef);--dim:light-dark(#5e616b,#a0a3ad);--faint:light-dark(#8e919a,#6b6e78);
+  --acc:light-dark(#e8650a,#ff8a2a);--acc-ink:light-dark(#ffffff,#1a0d02);--acc-bg:light-dark(#fdeedd,#35200d);--hot:#ffb347;
+  --ok:light-dark(#18864b,#34d27b);--warn:light-dark(#a86a00,#f5c542);--bad:light-dark(#d02f3a,#ff5c66);
+  --ok-bg:light-dark(#e2f5ea,#10291c);--warn-bg:light-dark(#fcf2d8,#2e2611);--bad-bg:light-dark(#fde5e7,#361519);
+  --term:light-dark(#16181d,#0a0b0e);--term-ink:#dcdde2;
   --r:12px;--mono:"JetBrains Mono",ui-monospace,Consolas,monospace;--head:"Outfit","Inter",system-ui,sans-serif}
+:root[data-accent=violet]{--acc:light-dark(#6d4ff0,#9a86ff);--acc-ink:light-dark(#ffffff,#100a26);--acc-bg:light-dark(#ece8fe,#241d45);--hot:#ff8a2a}
+:root[data-accent=emerald]{--acc:light-dark(#0d9488,#2dd4bf);--acc-ink:light-dark(#ffffff,#02201c);--acc-bg:light-dark(#dcf5f1,#0d2a27);--hot:#ff8a2a}
+:root[data-accent=classic]{--bg:light-dark(#eef2f7,#08111d);--side:light-dark(#ffffff,#0b1726);--card:light-dark(#ffffff,#0f1d30);--card2:light-dark(#f4f7fb,#132540);
+  --line:light-dark(#dde4ee,#1c3150);--ink:light-dark(#10223a,#e6eef8);--dim:light-dark(#5b6b82,#8ea3bf);--faint:light-dark(#8b99ad,#5d7394);
+  --acc:light-dark(#1a8fd0,#4fb3e8);--acc-ink:light-dark(#ffffff,#06121f);--acc-bg:light-dark(#e1f1fb,#10304d);--hot:#ff7a1a;
+  --ok:light-dark(#1f8f45,#3fca6b);--warn:light-dark(#b7791f,#e3a72f);--bad:light-dark(#d1342f,#f8605a);
+  --ok-bg:light-dark(#e3f6ea,#0f2e22);--warn-bg:light-dark(#fbf0dc,#33270f);--bad-bg:light-dark(#fde6e5,#3a1618);
+  --term:light-dark(#0d1a2b,#050b14);--term-ink:#d5e3f3}
+.swatches{display:inline-flex;gap:8px;padding:4px 2px}
+.swatches button{width:22px;height:22px;min-height:0;padding:0;border-radius:50%;border:2px solid var(--side);background:var(--sw);box-shadow:0 0 0 1px var(--line);cursor:pointer}
+.swatches button.on{box-shadow:0 0 0 2px var(--ink)}
+.swatches button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
@@ -130,7 +144,7 @@ dl.kv dd{margin:0;text-align:right;overflow-wrap:anywhere}
 /* console */
 .term{background:var(--term);color:var(--term-ink);border-radius:var(--r);border:1px solid var(--line);font:13px/1.55 var(--mono);padding:14px 16px;overflow:auto;min-height:320px;height:100%}
 .term div{white-space:pre-wrap;word-break:break-word}
-.term .w{color:#f2c14e}.term .e{color:#ff7b72}.term .c{color:#7ee0ff}.term .me{color:#8ce99a}.term .out{color:#c8d6e8;opacity:.9;padding-left:14px;border-left:2px solid #2b4b70}.term .t{color:#5d7394}
+.term .w{color:#f2c14e}.term .e{color:#ff7b72}.term .c{color:#7ee0ff}.term .me{color:#8ce99a}.term .out{color:#c8d6e8;opacity:.9;padding-left:14px;border-left:2px solid color-mix(in srgb,var(--acc) 45%,transparent)}.term .t{color:#5d7394}
 .cmdline{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:8px 8px 8px 14px}
 .cmdline span{font:600 15px var(--mono);color:var(--acc)}
 .cmdline input{border:0;background:none;font-family:var(--mono);padding-left:0}
@@ -219,7 +233,7 @@ pre.code{margin:0;background:var(--term);color:var(--term-ink);border-radius:10p
 #editor .bar b{font-family:var(--mono);font-size:14px;margin-right:auto;overflow-wrap:anywhere}
 #edHost{min-height:0;position:relative}
 #edHost textarea,#edHost .CodeMirror{position:absolute;inset:0;height:100%;width:100%;border:0;border-radius:0;font:13.5px/1.6 var(--mono);background:var(--term);color:var(--term-ink)}
-.CodeMirror-gutters{background:var(--term)!important;border-right:1px solid #1c3150!important}
+.CodeMirror-gutters{background:var(--term)!important;border-right:1px solid var(--line)!important}
 .CodeMirror-linenumber{color:#4c6283!important}
 .CodeMirror-cursor{border-left-color:#fff!important}
 .CodeMirror-selected,.CodeMirror-focused .CodeMirror-selected{background:#21416b!important}
@@ -298,6 +312,7 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
     </div>
     <nav id="nav"></nav>
     <div class="foot">
+      <div class="row" style="justify-content:space-between;padding:0 6px"><span class="faint" style="font-size:13px">Motyw</span><div class="swatches" data-accents></div></div>
       <div class="row" style="justify-content:space-between;padding:0 6px"><span class="faint" style="font-size:13px">Język</span><div class="seg" data-lang></div></div>
       <div class="who"><div class="grow"><b id="whoName"></b><span id="whoRole" class="role"></span></div><button class="icon ghost sm" id="myPw" title="Zmień hasło"><svg class="i"><use href="#i-shield"/></svg></button></div>
       <button class="ghost" id="logout" style="justify-content:flex-start"><svg class="i"><use href="#i-out"/></svg>Wyloguj</button>
@@ -465,7 +480,7 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
 const EN = {
   "Panel stoi za reverse proxy, ale mu nie ufa: linki paczki i audyt widzą IP proxy. Ustaw <code>WEB_TRUST_PROXY=yes</code> i <code>WEB_PROXY_FROM={0}</code> w <code>/etc/gtnh/gtnh.conf</code>.": "The panel is behind a reverse proxy but does not trust it: pack links and the audit log see the proxy IP. Set <code>WEB_TRUST_PROXY=yes</code> and <code>WEB_PROXY_FROM={0}</code> in <code>/etc/gtnh/gtnh.conf</code>.",
 "Zaloguj się do panelu serwera.": "Sign in to the server panel.", "Hasło": "Password", "Zaloguj": "Sign in",
-"panel serwera": "server panel", "Język": "Language", "Wyloguj": "Sign out", "Kopiuj adres": "Copy address",
+"panel serwera": "server panel", "Język": "Language", "Motyw": "Theme", "Fiolet": "Violet", "Szmaragd": "Emerald", "Klasyczny": "Classic", "Wyloguj": "Sign out", "Kopiuj adres": "Copy address",
 "Przegląd": "Overview", "Konsola": "Console", "Pliki": "Files", "Gracze": "Players", "Konfiguracja": "Configuration", "Mody i configi": "Mods & configs", "Backupy": "Backups", "System": "System",
 "CPU serwera": "Server CPU", "Pamięć Javy": "Java memory", "Wydajność": "Performance", "Wymiary": "Dimensions", "od najwolniejszego": "slowest first",
 "Serwer": "Server", "Kontener": "Container", "Backup teraz": "Back up now", "Wszystkie": "All",
@@ -751,7 +766,21 @@ function translateStatic() {
     el.setAttribute(a, T(el.dataset[key.replace("-", "")]));
   }));
   document.querySelectorAll("[data-lang]").forEach(s => s.innerHTML = ["pl", "en"].map(l => `<button type="button" class="${l === lang ? "on" : ""}" data-setlang="${l}">${l.toUpperCase()}</button>`).join(""));
+  renderAccents();
 }
+const ACCENTS = [["", "GregTech", "#ff8a2a"], ["violet", "Fiolet", "#9a86ff"], ["emerald", "Szmaragd", "#2dd4bf"], ["classic", "Klasyczny", "#4fb3e8"]];
+function renderAccents() {
+  const cur = document.documentElement.dataset.accent || "";
+  document.querySelectorAll("[data-accents]").forEach(s => s.innerHTML = ACCENTS.map(([id, name, c]) =>
+    `<button type="button" class="${id === cur ? "on" : ""}" data-setaccent="${id}" style="--sw:${c}" title="${T(name)}" aria-label="${T("Motyw")}: ${T(name)}" aria-pressed="${id === cur}"></button>`).join(""));
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-setaccent]"); if (!b) return;
+  const a = b.dataset.setaccent;
+  if (a) document.documentElement.dataset.accent = a; else delete document.documentElement.dataset.accent;
+  try { localStorage.setItem("gtnh-accent", a); } catch (err) {}
+  renderAccents(); if (booted && S) renderStatus();
+});
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-setlang]"); if (!b) return;
   lang = b.dataset.setlang; localStorage.setItem("gtnh-lang", lang);

@@ -33,8 +33,10 @@ The engine fetches `install/gtnh-install.sh` and `src/` from the URL in `COMMUNI
 | ![Overview](docs/img/overview.png) | ![Console](docs/img/console.png) |
 | **Mods & configs** | **Client pack** |
 | ![Mods & configs](docs/img/mods.png) | ![Client pack](docs/img/client-pack.png) |
+| **Updates** | **Backups** |
+| ![Updates](docs/img/updates.png) | ![Backups](docs/img/backups.png) |
 
-More in [docs/img](docs/img): backups, configuration, files, system, users and the login page.
+More in [docs/img](docs/img): configuration, files, system, users and the login page.
 
 ## How it works
 

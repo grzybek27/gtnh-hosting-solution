@@ -35,8 +35,10 @@ Panel w wersji angielskiej (język przełączasz w panelu bocznym).
 | ![Przegląd](docs/img/overview.png) | ![Konsola](docs/img/console.png) |
 | **Mody i configi** | **Paczka klienta** |
 | ![Mody i configi](docs/img/mods.png) | ![Paczka klienta](docs/img/client-pack.png) |
+| **Aktualizacje** | **Backupy** |
+| ![Aktualizacje](docs/img/updates.png) | ![Backupy](docs/img/backups.png) |
 
-Więcej w [docs/img](docs/img): backupy, konfiguracja, pliki, system, użytkownicy i strona logowania.
+Więcej w [docs/img](docs/img): konfiguracja, pliki, system, użytkownicy i strona logowania.
 
 ## Jak to działa
 

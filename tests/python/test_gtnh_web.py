@@ -1524,6 +1524,145 @@ class ProxyConfTests(unittest.TestCase):
         self.assertTrue(self.req("GET", "/api/me", cookie=ck, headers=self.FWD)[1]["proxy_untrusted"] is None)
 
 
+class MetricsHistoryTests(unittest.TestCase):
+    """Trwała historia wykresów: kubełki 1/10 min, zdarzenia, plik na dysku."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="gtnh-hist-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "history.json")
+        self.h = web.MetricsHistory(self.path)
+
+    def feed(self, t0, seconds, tps=19.5, rss=8000, players=2, rcon=True):
+        for t in range(t0, t0 + seconds, 5):
+            self.h.add({"t": t, "cpu": 150.0, "rss": rss, "players": players,
+                        "tps": (tps if (t // 5) % 3 == 0 else None) if rcon else None,
+                        "mspt": (40.0 if (t // 5) % 3 == 0 else None) if rcon else None})
+
+    def test_minute_buckets_avg_min_max(self):
+        t0 = 1_800_000_000 - 1_800_000_000 % 600
+        self.h.add({"t": t0, "cpu": 100.0, "rss": 1000, "players": 1, "tps": 20.0, "mspt": 30.0})
+        self.h.add({"t": t0 + 5, "cpu": 300.0, "rss": 3000, "players": 3, "tps": 10.0, "mspt": 90.0})
+        self.h.flush_open(t0 + 60)
+        b = self.h.m1[-1]
+        self.assertEqual(b["t"], t0)
+        self.assertEqual(b["n"], 2)
+        self.assertEqual(b["cpu"], [200.0, 100.0, 300.0])
+        self.assertEqual(b["tps"], [15.0, 10.0, 20.0])
+        self.assertEqual(b["rss"], [2000, 1000, 3000])
+
+    def test_ten_minute_downsampling(self):
+        t0 = 1_800_000_000 - 1_800_000_000 % 600
+        self.feed(t0, 600, tps=18.0)
+        self.feed(t0 + 600, 60, tps=12.0)              # pierwszy pomiar następnego okna zamyka poprzednie
+        self.h.flush_open(t0 + 2000)
+        self.assertEqual(len(self.h.m10), 2)
+        first = self.h.m10[0]
+        self.assertEqual((first["t"], first["n"]), (t0, 120))
+        self.assertEqual(first["tps"], [18.0, 18.0, 18.0])
+        self.assertEqual(self.h.m10[1]["tps"][0], 12.0)
+        self.assertEqual(len(self.h.m1), 11)
+        res, pts = self.h.series(86400, now=t0 + 700)
+        self.assertEqual(res, 60)
+        self.assertEqual(pts[0]["t"], t0 + 30)          # środek kubełka
+        self.assertEqual((pts[0]["lo"]["tps"], pts[0]["hi"]["tps"]), (18.0, 18.0))
+        res, pts = self.h.series(7 * 86400, now=t0 + 700)
+        self.assertEqual((res, len(pts)), (600, 2))
+
+    def test_no_rcon_means_no_tps_but_other_metrics(self):
+        t0 = 1_800_000_020
+        self.feed(t0, 120, rcon=False)
+        self.h.flush_open(t0 + 300)
+        for b in self.h.m1:
+            self.assertIsNone(b["tps"])
+            self.assertIsNone(b["mspt"])
+            self.assertIsNotNone(b["rss"])
+        res, pts = self.h.series(86400, now=t0 + 300)
+        self.assertTrue(all(p["tps"] is None and "tps" not in p["lo"] for p in pts))
+
+    def test_rotation_limits(self):
+        t0 = 1_700_000_000 - 1_700_000_000 % 600
+        for i in range(web.MetricsHistory.KEEP1 + 50):
+            self.h.add({"t": t0 + i * 60, "cpu": 1.0, "rss": 1, "players": 0, "tps": 20.0, "mspt": 1.0})
+        self.h.flush_open(t0 + 10 ** 7)
+        self.assertEqual(len(self.h.m1), web.MetricsHistory.KEEP1)   # 24 h minutowych
+        self.assertEqual(self.h.m1[0]["t"], t0 + 50 * 60)            # najstarsze wypadły
+        for i in range(web.MetricsHistory.KEEP10 + 5):
+            web._merge(self.h.m10, web._bucket(t0 + i * 600, 1, {}))
+        self.assertEqual(len(self.h.m10), web.MetricsHistory.KEEP10)
+
+    def test_size_cap(self):
+        t0 = 1_700_000_000
+        for i in range(web.MetricsHistory.KEEP1):
+            self.h.add({"t": t0 + i * 60, "cpu": 123.4, "rss": 12345, "players": 5, "tps": 19.99, "mspt": 45.67})
+        self.h.flush_open(t0 + 10 ** 7)
+        with mock.patch.object(web, "HIST_MAX_BYTES", 50_000):
+            data = self.h.dump()
+        self.assertLessEqual(len(data), 50_000)
+        self.assertGreater(len(json.loads(data)["m1"]), 0)
+
+    def test_persists_and_survives_restart(self):
+        t0 = 1_800_000_000 - 1_800_000_000 % 600
+        self.feed(t0, 180)
+        self.h.event("stop", t0 + 200)
+        self.h.flush_open(t0 + 10 ** 6)                 # jak SIGTERM
+        self.h.save()
+        self.assertFalse(self.h.dirty)
+        h2 = web.MetricsHistory(self.path)
+        h2.load()
+        self.assertEqual(list(h2.m1), list(self.h.m1))
+        self.assertEqual(list(h2.events), [{"t": t0 + 200, "ev": "stop"}])
+        # restart panelu w trakcie kubełka: ten sam początek → scalone, nie zdublowane
+        h2.add({"t": t0 + 600 - 5, "cpu": 1.0, "rss": 1, "players": 0, "tps": None, "mspt": None})
+        h2.flush_open(t0 + 10 ** 6)
+        self.assertEqual(len([b for b in h2.m10 if b["t"] == t0]), 1)
+
+    def test_corrupt_file_is_set_aside(self):
+        with open(self.path, "w") as f:
+            f.write('{"v":1,"m1":[{"t":1,')
+        self.h.load()
+        self.assertEqual(len(self.h.m1), 0)
+        self.assertTrue(os.path.exists(self.path + ".corrupt"))
+        with open(self.path, "w") as f:                 # poprawny JSON, złe wpisy: odrzucone pojedynczo
+            json.dump({"v": 1, "m1": [{"t": "x"}, {"t": 5, "n": 1, "tps": [1, 2]}, web._bucket(60, 1, {})],
+                       "events": [{"t": 1, "ev": "boom"}, {"t": 2, "ev": "crash"}]}, f)
+        h = web.MetricsHistory(self.path)
+        h.load()
+        self.assertEqual([b["t"] for b in h.m1], [60])
+        self.assertEqual(list(h.events), [{"t": 2, "ev": "crash"}])
+
+    def test_events_from_state_changes(self):
+        m = web.Metrics()
+        m.store = self.h
+        p = lambda t: {"t": t, "cpu": 1.0, "rss": 1, "players": 0, "tps": None, "mspt": None}
+        m.record(p(100), "active", "running", 42)     # pierwszy pomiar: stan znany, bez zdarzenia
+        m.record(p(105), "inactive", "dead", 0)
+        m.record(p(110), "active", "running", 43)
+        m.record(p(115), "activating", "auto-restart", 0)
+        self.assertEqual([e["ev"] for e in self.h.events], ["stop", "start", "crash"])
+
+    def test_api_returns_resolution_points_and_events(self):
+        hist = web.MetricsHistory(self.path)
+        now = int(time.time())
+        hist.add({"t": now - 300, "cpu": 1.0, "rss": 1, "players": 0, "tps": 20.0, "mspt": 5.0})
+        hist.flush_open(now)
+        hist.event("crash", now - 100)
+        with mock.patch.object(web.METRICS, "store", hist), \
+                mock.patch.object(web, "update_history", lambda n=10: [{"t": now - 50, "from": "2.9.2", "to": "2.9.3",
+                                                                        "result": "ok", "mode": "auto"}]):
+            h = web.Handler.__new__(web.Handler)
+            sent = {}
+            h._send = lambda code, body, *a, **k: sent.update(code=code, body=body)
+            h.api_get_metrics({"range": "86400"})
+            self.assertEqual(sent["body"]["res"], 60)
+            self.assertEqual(len(sent["body"]["points"]), 1)
+            self.assertEqual([e["ev"] for e in sent["body"]["events"]], ["crash", "update"])
+            h.api_get_metrics({"range": "3600"})
+            self.assertEqual(sent["body"]["res"], 5)
+            with self.assertRaises(web.ApiError):
+                h.api_get_metrics({"range": "abc"})
+
+
 class QaEndToEndTests(unittest.TestCase):
     """Serwer i logowanie jak w EndToEndTests (bez ponownego uruchamiania jego testów)."""
     setUpClass = classmethod(EndToEndTests.setUpClass.__func__)

@@ -485,6 +485,7 @@ const EN = {
   "Adresy IP reverse proxy (np. Nginx Proxy Manager), oddzielone spacją. Tylko od nich panel przyjmuje nagłówki X-Forwarded-*: audyt i blokada logowania widzą prawdziwe IP, paczka klienta dostaje adres https, a ciasteczko sesji flagę Secure. Działa od razu, bez restartu.": "IP addresses of the reverse proxy (e.g. Nginx Proxy Manager), separated by spaces. The panel accepts X-Forwarded-* headers only from them: the audit log and the login lockout see real IPs, the client pack gets the https address and the session cookie the Secure flag. Takes effect immediately, no restart.",
   "Ufaj temu proxy ({0})": "Trust this proxy ({0})",
   "Ufaj reverse proxy": "Trust reverse proxy",
+  "zastąpiona ręczną budową": "replaced by a manual build",
   "Adresy proxy": "Proxy addresses",
   "Ufaj": "Trust",
   "Zaufano proxy {0}": "Trusted proxy {0}",
@@ -1676,8 +1677,8 @@ function renderUpdates() {
     <div class="sets"><div class="set"><div class="l"><b>${T("Buduj automatycznie po aktualizacji")}</b><small>${T("Po zmianie wersji GTNH panel sam przebuduje paczkę (gdy nic innego nie trwa). Zmiany dodatków klienta budujesz ręcznie.")}</small></div>
       <div class="c"><input type="checkbox" class="tg" id="upAuto" ${pz.auto_build ? "checked" : ""}></div></div></div>
     <dl class="kv"><dt>${T("Zbudowana")}</dt><dd>${b ? `GTNH ${esc(b.version)} · ${when(b.built)}${u.version && b.version !== u.version ? ` <span class="pill warn">${T("nieaktualna")}</span>` : ""}` : "—"}</dd>
-    <dt>${T("Ostatnia auto-budowa")}</dt><dd>${last ? `${when(last.t)} <span class="pill ${last.ok ? "ok" : "bad"}">${T(last.ok ? "ok" : "błąd")}</span>` : "—"}</dd></dl>
-    ${last && !last.ok ? `<p class="faint" style="font-size:12.5px;margin:6px 0 0">${esc(last.error || "")} ${T("Ponowi się przy kolejnej zmianie wersji albo po ręcznej budowie.")}</p>` : ""}</div>`;
+    <dt>${T("Ostatnia auto-budowa")}</dt><dd>${last ? `${when(last.t)} <span class="pill ${last.ok ? "ok" : last.superseded ? "" : "bad"}">${T(last.ok ? "ok" : last.superseded ? "zastąpiona ręczną budową" : "błąd")}</span>` : "—"}</dd></dl>
+    ${last && !last.ok && !last.superseded ? `<p class="faint" style="font-size:12.5px;margin:6px 0 0">${esc(last.error || "")} ${T("Ponowi się przy kolejnej zmianie wersji albo po ręcznej budowie.")}</p>` : ""}</div>`;
   const tools = `<div class="card"><header><h2>${T("Narzędzie gtnh i Java")}</h2></header><p class="desc">${T("gtnh i panel aktualizują się z repozytorium; Java z Adoptium. Nowa Java zadziała po restarcie serwera.")}</p>
     <div class="row"><button data-act="self-update">${T("Aktualizuj gtnh i panel")}</button><button data-act="java-update">${T("Aktualizuj Javę")}</button></div></div>`;
   $("#upBody").innerHTML = gtnh + hist + autoUp + pack + tools;

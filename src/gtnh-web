@@ -210,6 +210,21 @@ MSG_EN = {
     'to nie jest config manualny': 'this is not a manual config',
     'to ostatni administrator': 'this is the last administrator',
     'trwa inna operacja': 'another operation is running',
+    '› Pobieram packwiz-installer-bootstrap': '› Downloading packwiz-installer-bootstrap',
+    '! Zmieniła się instancja startowa (Forge/LWJGL, pamięć, adres lub token): gracze muszą ją zaimportować ponownie.':
+        '! The start instance changed (Forge/LWJGL, memory, address or token): players must import it again.',
+    '› Automatyczna budowa paczki klienta: nowy format paczki': '› Automatic client pack build: new pack format',
+    'nowy format paczki': 'new pack format',
+    'brak zainstalowanej wersji GTNH': 'no GTNH version installed',
+    'Zatrzymuję serwer (z ostrzeżeniem graczy)…': 'Stopping the server (with a warning to players)…',
+    'Rozpakowuję…': 'Extracting…',
+    '✔ Świat przywrócony.': '✔ World restored.',
+    'Uruchamiam serwer…': 'Starting the server…',
+    'Wysyłam /backup start do ServerUtilities…': 'Sending /backup start to ServerUtilities…',
+    '✔ ServerUtilities pakuje świat w tle. Nowy plik pojawi się na liście za chwilę.':
+        '✔ ServerUtilities is packing the world in the background. The new file will appear in the list shortly.',
+    'Panel został zrestartowany w trakcie tej operacji (np. po aktualizacji panelu). Mogła się nie dokończyć — sprawdź stan serwera i log: journalctl -u gtnh -u gtnh-web.':
+        'The panel was restarted during this operation (e.g. after a panel update). It may not have finished — check the server state and the log: journalctl -u gtnh -u gtnh-web.',
     'to połączenie nie przychodzi przez niezaufane proxy': 'this connection does not come through an untrusted proxy',
     'trwa budowanie paczki, spróbuj po jego zakończeniu': 'the client pack is being built, try again when it finishes',
     'za duże żądanie': 'request too large',
@@ -225,6 +240,19 @@ MSG_EN = {
     'brak kont — utwórz je: gtnh web user add <login>': 'no accounts — create one: gtnh web user add <login>',
 }
 MSG_EN_RE = [
+    # logi budowy paczki klienta i operacji ServerUtilities (Job.log), cele w audycie
+    (re.compile(r"^› Pobieram (.*)$", re.S), r"› Downloading \1"),
+    (re.compile(r"^› Klient GTNH z cache: (.*)$", re.S), r"› GTNH client from cache: \1"),
+    (re.compile(r"^nie ma: (.*)$", re.S), r"not found: \1"),
+    (re.compile(r"^› Indeks packwiz dla „(.*)” \(GTNH (\S+), Java (\S+)\)$", re.S), r"› packwiz index for “\1” (GTNH \2, Java \3)"),
+    (re.compile(r"^(\d+) plików paczki…$"), r"\1 pack files…"),
+    (re.compile(r"^! Pomijam (.*)$", re.S), r"! Skipping \1"),
+    (re.compile(r"^✔ Gotowe: (\d+) plików \((\d+) MB\) do synchronizacji, instancja startowa (.*)\.$", re.S),
+     r"✔ Done: \1 files (\2 MB) to sync, start instance \3."),
+    (re.compile(r"^› Automatyczna budowa paczki klienta: nowa wersja GTNH (\S+)$"), r"› Automatic client pack build: new GTNH version \1"),
+    (re.compile(r"^nowa wersja GTNH (\S+)$"), r"new GTNH version \1"),
+    (re.compile(r"^Archiwum: (.*) \((\d+) plików, świat w '(.*)'\)$", re.S), r"Archive: \1 (\2 files, world in '\3')"),
+    (re.compile(r"^Obecny świat odłożony do (.*)$", re.S), r"Current world moved aside to \1"),
     (re.compile(r"^za dużo prób — spróbuj za (\d+) s$"), r"too many attempts — try again in \1 s"),
     (re.compile(r"^trwa już operacja: (.*)$", re.S), r"an operation is already running: \1"),
     (re.compile(r"^nieprawidłowa wartość: (.*)$", re.S), r"invalid value: \1"),
@@ -233,6 +261,17 @@ MSG_EN_RE = [
     (re.compile(r"^([A-Z_]+): nieznany klucz$"), r"\1: unknown key"),
     (re.compile(r"^([A-Z_]+): nieprawidłowa wartość „(.*)”$", re.S), r'\1: invalid value "\2"'),
 ]
+
+
+def tr_line(line):
+    """Linia logu zadania/audytu w języku czytającego (wcięcie i „✘ ” zostają)."""
+    if ui_lang() != "en" or not isinstance(line, str):
+        return line
+    body = line.lstrip(" ")
+    pad = line[:len(line) - len(body)]
+    if body.startswith("✘ "):
+        return pad + "✘ " + tr_msg(body[2:])
+    return pad + tr_msg(body)
 
 
 def tr_msg(msg):
@@ -807,7 +846,8 @@ def autoupdate_info():
                                        "status": int(sh.get("ExecMainStatus") or 0)}
     info["running"] = sh.get("ActiveState") in ("activating", "active")
     rc, out = run(["journalctl", "-u", "gtnh-update.service", "-n", "40", "--no-pager", "-o", "short-iso"])
-    info["log"] = [ANSI.sub("", x) for x in out.splitlines()[-40:]] if rc == 0 and "insufficient" not in out else []
+    lines = [ANSI.sub("", x) for x in out.splitlines()[-40:]] if rc == 0 and "insufficient" not in out else []
+    info["log"] = [x for x in lines if not x.startswith("-- ")]   # „-- No entries --”, „-- Boot …”
     failed = read(os.path.join(CONF["STATE"], "autoupdate-failed")).strip().splitlines()
     info["failed"] = failed[0][:64] if failed and VERSION_RE.match(failed[0].strip()) else None
     return info
@@ -1158,8 +1198,9 @@ PACKWIZ_SHA256 = "a8fbb24dc604278e97f4688e82d3d91a318b98efc08d5dbfcbcbcab6443d11
 PACKWIZ_JAR = "packwiz-installer-bootstrap.jar"
 CLIENT_DIRS = ("mods", "config", "resourcepacks", "shaderpacks")
 CLIENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,127}$", re.ASCII)
-PRISM_ADDR = re.compile(r"^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$", re.ASCII)
-PRISM_BASE = re.compile(r"^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$", re.ASCII)
+PRISM_PORT = r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?"   # 1–65535
+PRISM_ADDR = re.compile(r"^[A-Za-z0-9.-]{1,253}" + PRISM_PORT + "$", re.ASCII)
+PRISM_BASE = re.compile(r"^https?://[A-Za-z0-9.-]{1,253}" + PRISM_PORT + r"(/[A-Za-z0-9._~-]+)*$", re.ASCII)
 PRISM_STORED = (".jar", ".zip", ".png", ".ogg", ".jpg")
 PRISM_PRESERVE = {"servers.dat", "options.txt", "optionsof.txt", "optionsnf.txt", "optionsshaders.txt"}  # ustawienia gracza
 PRISM_DEFAULTS = {"name": "", "java": "17", "server_name": "", "server_addr": "", "join": False,
@@ -1253,12 +1294,16 @@ def prism_defaults(host=""):
             "base_url": "http://" + (h if ":" in h else f"{h}:{CONF.get('WEB_PORT', '8080')}")}
 
 
-def prism_effective(s, host=""):
-    # Znany publiczny adres https (seen.json) wygrywa z adresem z LAN-u: budowa kliknięta spod IP
-    # nie może wpisać graczom gołego IP (serwer ani mody), skoro jest domena.
+def prism_effective_defaults(s, host=""):
+    """Wartości użyte przy pustych polach. Znany publiczny adres https (seen.json) wygrywa z adresem
+    z LAN-u: budowa kliknięta spod IP nie może wpisać graczom gołego IP, skoro jest domena."""
     if not s["base_url"] and not host.startswith("https://"):
         host = prism_seen() or host
-    dfl, e = prism_defaults(s["base_url"] or host), dict(s)
+    return prism_defaults(s["base_url"] or host)
+
+
+def prism_effective(s, host=""):
+    dfl, e = prism_effective_defaults(s, host), dict(s)
     for k in ("name", "server_name", "server_addr", "base_url"):
         e[k] = e[k] or dfl[k]
     return e
@@ -1363,8 +1408,19 @@ def prism_recover():
     if not os.path.exists(prism_path("out", "build.json")):
         return prism_gc(set())
     m = prism_meta()
-    if m:                    # build.json nieczytelny: nic nie ruszamy
-        prism_gc({m["gen"]} if m.get("gen") else set(), legacy=not m.get("gen"))
+    if not m:                # build.json nieczytelny: nic nie ruszamy
+        return
+    if not m.get("gen"):
+        return prism_gc(set(), legacy=True)
+    # Zostaje bieżąca i poprzednia (starsza) generacja: gracze w trakcie synchronizacji ją dokończą.
+    # Generacje nowsze od bieżącej to budowy przerwane restartem.
+    cur = int(m["gen"][1:])
+    try:
+        older = [n for n in os.listdir(prism_path("out")) if PRISM_GEN.match(n) and int(n[1:]) < cur]
+    except OSError:
+        older = []
+    prev = max(older, key=lambda n: int(n[1:])) if older else None
+    prism_gc({m["gen"], prev}, legacy=not prev)
 
 
 def prism_meta():
@@ -1613,7 +1669,8 @@ def _prism_build_gen(log, s, ver, fp, e, src, jar, files, extra_keys, top_name, 
         boot_fp = bh.hexdigest()[:16]
         changed = int(time.time()) if not old or old.get("boot_fp") != boot_fp else old.get("boot_changed", 0)
         meta = {"gen": gen, "file": boot_name, "public_file": pub_name,
-                "size": os.path.getsize(os.path.join(gdir, boot_name)), "version": ver,
+                "size": os.path.getsize(os.path.join(gdir, boot_name)),
+                "public_size": os.path.getsize(os.path.join(gdir, pub_name)), "version": ver,
                 "java": e["java"], "built": int(time.time()), "fingerprint": fp, "boot_fp": boot_fp,
                 "boot_changed": changed, "name": e["name"], "addr": e["server_addr"], "pack_url": pack_url(e),
                 "base": e["base_url"],
@@ -1621,6 +1678,11 @@ def _prism_build_gen(log, s, ver, fp, e, src, jar, files, extra_keys, top_name, 
                 "extras": sorted(files), "map": fmap}
         write_atomic(os.path.join(out, "build.json"), json.dumps(meta, ensure_ascii=False))
         _PRISM_ZIP.clear()
+    st = prism_auto_state()
+    if st.get("failed") or (isinstance(st.get("last"), dict) and not st["last"].get("ok")):
+        last = st.get("last") if isinstance(st.get("last"), dict) else None
+        write_atomic(prism_path("auto.json"), json.dumps(
+            {"last": {**last, "superseded": int(time.time())} if last else None, "failed": None}, ensure_ascii=False))
     # Poprzednia generacja zostaje do następnej budowy: gracze w trakcie synchronizacji ją dokończą.
     prism_gc({gen, (old or {}).get("gen")}, legacy=bool(old) and not old.get("gen"))
     prism_cleanup_cache(src)
@@ -1758,10 +1820,12 @@ def prism_status(admin, host=""):
     ver = read(os.path.join(CONF["STATE"], "version")).strip()
     meta = prism_meta()
     built = {k: v for k, v in meta.items() if k not in ("map", "zip", "extras")} if meta else None
+    e = prism_effective(s, host)
+    moved = bool(meta) and (("base" in meta and meta["base"] != e["base_url"]) or
+                            ("addr" in meta and meta["addr"] != e["server_addr"]))
     res = {"version": ver, "built": built,
-           "stale": bool(meta) and meta.get("fingerprint") != prism_fingerprint(s, ver)}
+           "stale": bool(meta) and (meta.get("fingerprint") != prism_fingerprint(s, ver) or moved)}
     if meta and s["token"]:
-        e = prism_effective(s, host)
         res["boot_url"] = f"{prism_prefix(e)}/{quote(meta['file'])}"
         res["public"] = bool(s["public"])
     if not admin:
@@ -1776,7 +1840,10 @@ def prism_status(admin, host=""):
     extras = {d: [{"name": rel, "size_kb": kb(p),
                    "replaces": keys.get(mod_key(rel)) if d == "mods" and rel.endswith(".jar") else None}
                   for rel, p in _walk(client_path(d))] for d in CLIENT_DIRS}
-    res.update(settings=s, defaults=prism_defaults(host), extras=extras, auto=prism_auto_state(),
+    auto = prism_auto_state()
+    if isinstance(auto.get("last"), dict) and auto["last"].get("error"):
+        auto["last"]["error"] = tr_line(str(auto["last"]["error"]))
+    res.update(settings=s, defaults=prism_effective_defaults(s, host), extras=extras, auto=auto,
                cached=bool(ver and prism_cache_file(ver, s["java"])))
     return res
 
@@ -1915,8 +1982,17 @@ STATE_VER = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")   # jak state_set 
 
 
 def previous_version():
+    """Wersja do „Cofnij do X”: tylko gdy jest kopia sprzed aktualizacji (gtnh-…-X-update.tar.zst),
+    bez niej gtnh rollback i tak odmówi („No pre-update backup”)."""
     v = read(os.path.join(CONF["STATE"], "previous_version")).strip()
-    return v if STATE_VER.match(v) else None
+    if not STATE_VER.match(v):
+        return None
+    try:
+        names = os.listdir(CONF["BACKUP_DIR"])
+    except OSError:
+        return None
+    suffix = f"-{v}-update.tar.zst"
+    return v if any(n.startswith("gtnh-") and n.endswith(suffix) for n in names) else None
 
 
 def update_history(limit=10):
@@ -2554,7 +2630,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, out)
 
     def api_get_audit(self, q):
-        return self._send(200, list(reversed(AUDIT)))
+        return self._send(200, [{**a, "target": tr_line(a["target"])} if isinstance(a.get("target"), str) else a
+                                for a in reversed(AUDIT)])
 
     # --- status, metrics, logs
     def api_get_status(self, q):
@@ -2617,7 +2694,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True})
 
     def api_get_job(self, q):
-        return self._send(200, JOB.summary())
+        j = JOB.summary()
+        j["output"] = [tr_line(x) for x in j["output"]]
+        return self._send(200, j)
 
     # --- players
     def api_get_players(self, q):
@@ -2877,7 +2956,7 @@ class Handler(BaseHTTPRequestHandler):
             if rel == "info":
                 if not m:
                     return self._send(404, {"error": "instancja nie jest zbudowana"})
-                return self._send(200, {"name": m["name"], "version": m["version"], "file": m["file"], "size": m["size"],
+                return self._send(200, {"name": m["name"], "version": m["version"], "file": m["file"], "size": m.get("public_size") or m["size"],
                                         "url": "/client/" + quote(m["file"])}, extra={"Cache-Control": "no-cache"})
             if not m:
                 return self._send(404, {"error": "nie ma takiej strony"})

@@ -837,7 +837,7 @@ class PrismTests(unittest.TestCase):
         """Restart panelu w trakcie budowy: niedokończona generacja i resztki starego układu znikają,
         bieżąca budowa jest nietknięta i dalej serwowana."""
         g1, out = self.meta["gen"], web.prism_path("out")
-        for d in ("g99999999999/files/mods", "files.new/mods"):
+        for d in ("g9999999999999/files/mods", "files.new/mods"):
             os.makedirs(os.path.join(out, d))
         for f in (".boot.zip", ".boot-public.zip"):
             open(os.path.join(out, f), "wb").close()
@@ -845,9 +845,21 @@ class PrismTests(unittest.TestCase):
         self.assertEqual(self._out(), ["build.json", g1])
         self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
         web.write_atomic(os.path.join(out, "build.json"), "{nie json")
-        os.makedirs(os.path.join(out, "g99999999999"))
+        os.makedirs(os.path.join(out, "g9999999999999"))
         web.prism_recover()                                               # nieczytelny build.json: nic nie ruszamy
         self.assertIn(g1, self._out())
+
+    def test_restart_keeps_previous_generation(self):
+        """Restart panelu: poprzednia generacja zostaje (trwające synchronizacje), starsze i przerwane znikają."""
+        g1 = self.meta["gen"]
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        g2 = web.prism_meta()["gen"]
+        out = web.prism_path("out")
+        os.makedirs(os.path.join(out, "g1000000000"))                     # bardzo stara
+        os.makedirs(os.path.join(out, "g9999999999999"))                  # przerwana (nowsza niż bieżąca)
+        web.prism_recover()
+        self.assertEqual(self._out(), sorted(["build.json", g1, g2]))
 
     def test_legacy_layout_still_served_then_migrated(self):
         """Build sprzed generacji (pliki wprost w out/) działa do pierwszej przebudowy i jedną dłużej."""
@@ -927,6 +939,77 @@ class PrismTests(unittest.TestCase):
         web.JOB.ended = 0
         self._set_version("9.9.10")
         self.assertEqual(self._auto(), ("version", "9.9.10|version"))
+
+    def test_stale_when_effective_address_changes(self):
+        st = web.prism_status(True, "mc.example:8080")
+        self.assertFalse(st["stale"])
+        s = web.prism_settings()
+        s["base_url"] = s["server_addr"] = ""
+        web.prism_save(s)
+        web.prism_build(self.log.append, "127.0.0.1:8080")             # budowa z LAN-u
+        self.assertFalse(web.prism_status(True, "127.0.0.1:8080")["stale"])
+        st = web.prism_status(True, "https://panel.example.com")      # potem przez zaufane proxy
+        self.assertTrue(st["stale"])
+        self.assertEqual(st["defaults"]["base_url"], "https://panel.example.com")
+
+    def test_defaults_show_what_build_uses(self):
+        s = web.prism_settings()
+        s["base_url"] = s["server_addr"] = ""
+        web.prism_save(s)
+        web.prism_seen_save("https://panel.example.com")
+        self.addCleanup(lambda: os.path.exists(web.prism_path("seen.json")) and os.remove(web.prism_path("seen.json")))
+        st = web.prism_status(True, "192.168.8.110:8080")
+        self.assertEqual((st["defaults"]["base_url"], st["defaults"]["server_addr"]),
+                         ("https://panel.example.com", "panel.example.com"))
+        self.assertEqual(web.prism_effective(s, "192.168.8.110:8080")["base_url"], st["defaults"]["base_url"])
+
+    def test_manual_build_clears_auto_failure(self):
+        web.write_atomic(web.prism_path("auto.json"), json.dumps(
+            {"last": {"t": 1, "reason": "version", "version": self.VER, "ok": False, "error": "brak zainstalowanej wersji GTNH"},
+             "failed": f"{self.VER}|version"}))
+        with mock.patch.object(web, "ui_lang", return_value="en"):
+            self.assertEqual(web.prism_status(True)["auto"]["last"]["error"], "no GTNH version installed")
+        web.prism_build(self.log.append)
+        a = web.prism_auto_state()
+        self.assertIsNone(a["failed"])
+        self.assertFalse(a["last"]["ok"])
+        self.assertTrue(a["last"]["superseded"])
+
+    def test_client_info_reports_public_zip_size(self):
+        s = web.prism_settings()
+        s["public"] = True
+        web.prism_save(s)
+        st, body = self.get("/client/info")
+        self.assertEqual(st, 200)
+        info = json.loads(body)
+        st, data = self.get(info["url"])
+        self.assertEqual((st, info["size"]), (200, len(data)))
+        self.assertNotEqual(self.meta["size"], self.meta["public_size"])
+
+    def test_ports_limited_to_valid_range(self):
+        for ok in ("mc.example.com", "mc.example.com:1", "mc.example.com:65535", "a:25565"):
+            self.assertTrue(web.PRISM_ADDR.match(ok), ok)
+        for bad in ("evil.com:99999", "evil.com:65536", "evil.com:0", "evil.com:00080"):
+            self.assertFalse(web.PRISM_ADDR.match(bad), bad)
+        self.assertTrue(web.PRISM_BASE.match("https://panel.example.com:8443/gtnh"))
+        self.assertFalse(web.PRISM_BASE.match("https://evil.com:99999"))
+        web.prism_seen_save("https://evil.com:99999")
+        self.assertEqual(web.prism_seen(), "")
+
+    def test_job_log_lines_translated(self):
+        with mock.patch.object(web, "ui_lang", return_value="en"):
+            for pl, en in (("› Pobieram packwiz-installer-bootstrap", "› Downloading packwiz-installer-bootstrap"),
+                           ("  1500 plików paczki…", "  1500 pack files…"),
+                           ("✔ Gotowe: 658 plików (0 MB) do synchronizacji, instancja startowa GTNH_2.9.3.zip.",
+                            "✔ Done: 658 files (0 MB) to sync, start instance GTNH_2.9.3.zip."),
+                           ("› Automatyczna budowa paczki klienta: nowa wersja GTNH 2.9.3",
+                            "› Automatic client pack build: new GTNH version 2.9.3"),
+                           ("✘ brak zainstalowanej wersji GTNH", "✘ no GTNH version installed"),
+                           ("  + mods/zoom-2.0.jar", "  + mods/zoom-2.0.jar")):
+                self.assertEqual(web.tr_line(pl), en)
+            for line in self.log:                                     # każda linia prawdziwej budowy
+                self.assertNotRegex(web.tr_line(line), r"[ąćęłńóśźż]|Pobieram|Gotowe|plików", line)
+        self.assertEqual(web.tr_line("› Pobieram x"), "› Pobieram x")    # PL bez zmian
 
     def test_defaults_from_public_origin(self):
         d = web.prism_defaults("https://panel.example.pl")
@@ -1104,6 +1187,14 @@ class QaRound2Tests(unittest.TestCase):
         self.assertIn("/Multi_mc_downloads/betas/GT_New_Horizons_2.9.0-RC-1_Java_17-26.zip", urls[0] + urls[1])
         self.assertTrue(any("/Multi_mc_downloads/GT_New_Horizons_2.9.0-RC-1_" in u for u in urls))
 
+    def test_autoupdate_log_drops_journal_placeholders(self):
+        out = "-- No entries --\n"
+        with mock.patch.object(web, "systemd_show", lambda *a: {}), mock.patch.object(web, "run", lambda *a, **k: (0, out)):
+            self.assertEqual(web.autoupdate_info()["log"], [])
+        out = "-- Boot 1a2b --\n2026-12-20T04:30:02+01:00 ct gtnh[1]: ✔ GTNH: 2.9.3 — aktualna.\n"
+        with mock.patch.object(web, "systemd_show", lambda *a: {}), mock.patch.object(web, "run", lambda *a, **k: (0, out)):
+            self.assertEqual(web.autoupdate_info()["log"], ["2026-12-20T04:30:02+01:00 ct gtnh[1]: ✔ GTNH: 2.9.3 — aktualna."])
+
     def test_autoupdate_info(self):
         def show(unit, *props):
             if unit == "gtnh-update.service":
@@ -1223,6 +1314,16 @@ class UpdatesTests(unittest.TestCase):
     def test_previous_version(self):
         self.assertIsNone(web.previous_version())
         self.write("previous_version", "2.9.2\n")
+        bdir = web.CONF["BACKUP_DIR"]
+        os.makedirs(bdir, exist_ok=True)
+        self.assertIsNone(web.previous_version())              # bez kopii gtnh rollback odmówi
+        for n in ("gtnh-20261201-040000-2.9.2-auto.tar.zst", "gtnh-20261201-040000-2.9.21-update.tar.zst"):
+            open(os.path.join(bdir, n), "wb").close()
+            self.addCleanup(os.remove, os.path.join(bdir, n))
+        self.assertIsNone(web.previous_version())              # zła kopia (auto) albo inna wersja
+        ok = os.path.join(bdir, "gtnh-20261201-040000-2.9.2-update.tar.zst")
+        open(ok, "wb").close()
+        self.addCleanup(os.remove, ok)
         self.assertEqual(web.previous_version(), "2.9.2")
         self.write("previous_version", "../../etc")
         self.assertIsNone(web.previous_version())
@@ -1463,6 +1564,10 @@ class QaEndToEndTests(unittest.TestCase):
             self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": ""}, cookie=ck)[0], 400)  # brak poprzedniej
             with open(os.path.join(state, "previous_version"), "w") as f:
                 f.write("2.9.2")
+            bk = os.path.join(web.CONF["BACKUP_DIR"], "gtnh-20261201-040000-2.9.2-update.tar.zst")
+            os.makedirs(os.path.dirname(bk), exist_ok=True)
+            open(bk, "wb").close()
+            self.addCleanup(os.remove, bk)
             try:
                 self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": "2.9.1"}, cookie=ck)[0], 400)
                 self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": ""}, cookie=ck)[0], 200)

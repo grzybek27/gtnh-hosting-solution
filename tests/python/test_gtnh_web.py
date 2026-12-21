@@ -257,7 +257,7 @@ EXPECTED_ROLE = {
     "api_get_configs": "admin", "api_get_configs_search": "admin", "api_post_configs": "admin",
     "api_post_subackups_config": "admin", "api_get_subackups_download": "admin", "api_post_subackups_delete": "admin",
     "api_get_prism": "viewer", "api_get_prism_download": "viewer",
-    "api_get_profile": "admin", "api_post_profile_cancel": "operator",
+    "api_get_profile": "admin", "api_post_profile_cancel": "operator", "api_get_updates": "admin",
     "api_post_prism": "admin", "api_put_prism_upload": "admin",
 }
 
@@ -694,6 +694,90 @@ class PrismTests(unittest.TestCase):
                 web.prism_fetch(self.VER, "17", lambda *_: None)
         self.assertFalse(os.path.exists(jar))
 
+    def _auto(self, now=None):
+        with mock.patch.object(web, "systemd_show", lambda *a: {"ActiveState": "inactive"}):
+            return web.prism_auto_reason(now)
+
+    def _set_version(self, ver, age=600):
+        vp = os.path.join(HOME, "state/version")
+        with open(vp, "w") as f:
+            f.write(ver)
+        old = time.time() - age
+        os.utime(vp, (old, old))
+        self.addCleanup(self._restore_version, vp)
+
+    def _restore_version(self, vp):
+        with open(vp, "w") as f:
+            f.write(self.VER)
+
+    def test_auto_build_only_on_version_change(self):
+        web.JOB.ended = 0
+        self._set_version(self.VER)
+        self.assertIsNone(self._auto())                      # nic się nie zmieniło
+        os.remove(os.path.join(HOME, "overlay/client/mods/zoom-2.0.jar"))
+        self.assertIsNone(self._auto())                      # zmiana dodatków: tylko ręcznie
+        self._set_version("9.9.10")
+        self.assertEqual(self._auto(), ("version", "9.9.10|version"))
+
+    def test_auto_build_waits_for_quiet(self):
+        web.JOB.ended = 0
+        self._set_version("9.9.10", age=10)                  # wersja dopiero co się zmieniła
+        self.assertEqual(self._auto(), "wait")
+        self._set_version("9.9.10")
+        web.JOB.ended = time.time()                          # zadanie dopiero się skończyło
+        self.assertEqual(self._auto(), "wait")
+        web.JOB.ended = 0
+        with mock.patch.object(web, "systemd_show", lambda *a: {"ActiveState": "activating"}):
+            self.assertEqual(web.prism_auto_reason(), "wait")  # trwa gtnh-update.service
+        with mock.patch.object(web.JOB, "running", True):
+            self.assertEqual(self._auto(), "wait")
+
+    def test_auto_build_respects_setting_and_failure(self):
+        web.JOB.ended = 0
+        self._set_version("9.9.10")
+        s = web.prism_settings()
+        s["auto_build"] = False
+        web.prism_save(s)
+        self.assertIsNone(self._auto())
+        s["auto_build"] = True
+        web.prism_save(s)
+        web.write_atomic(web.prism_path("auto.json"), json.dumps({"failed": "9.9.10|version"}))
+        self.assertIsNone(self._auto())                      # ta sama przyczyna nie wraca w pętli
+        self._set_version("9.9.11")
+        self.assertEqual(self._auto(), ("version", "9.9.11|version"))
+
+    def test_auto_build_on_old_build_format(self):
+        web.JOB.ended = 0
+        self._set_version(self.VER)
+        m = dict(self.meta)
+        m.pop("public_file")
+        web.write_atomic(web.prism_path("out", "build.json"), json.dumps(m))
+        self.assertEqual(self._auto(), ("format", f"{self.VER}|format"))
+
+    def test_auto_build_runs_and_records(self):
+        web.JOB.ended = 0
+        self._set_version(self.VER)
+        m = dict(self.meta)
+        m.pop("public_file")
+        web.write_atomic(web.prism_path("out", "build.json"), json.dumps(m))
+        with mock.patch.object(web, "systemd_show", lambda *a: {"ActiveState": "inactive"}):
+            self.assertEqual(web.prism_auto_tick(), "format")
+        for _ in range(100):
+            if not web.JOB.running:
+                break
+            time.sleep(0.05)
+        self.assertEqual(web.JOB.rc, 0, web.JOB.output)
+        self.assertTrue(web.prism_auto_state()["last"]["ok"])
+        self.assertTrue(web.prism_meta().get("public_file"))
+        self.assertEqual(web.prism_meta()["base"], "http://mc.example:8080")   # adres z poprzedniej budowy
+
+    def test_defaults_from_public_origin(self):
+        d = web.prism_defaults("https://panel.example.pl")
+        self.assertEqual((d["base_url"], d["server_addr"]), ("https://panel.example.pl", "panel.example.pl"))
+        d = web.prism_defaults("http://10.0.0.5:8080")
+        self.assertEqual(d["base_url"], "http://10.0.0.5:8080")
+        self.assertNotIn("evil", web.prism_defaults('https://evil";x="')["base_url"])
+
     def test_public_endpoints(self):
         self.assertEqual(self.get(f"/prism/{'x' * len(self.tok)}/pack.toml")[0], 404)
         st, body = self.get(f"/prism/{self.tok}/pack.toml")
@@ -911,6 +995,88 @@ class QaRound2Tests(unittest.TestCase):
         os.remove(web.JOB_FILE)
 
 
+class OriginTests(unittest.TestCase):
+    def h(self, peer, headers):
+        x = web.Handler.__new__(web.Handler)
+        x.client_address, x.headers = (peer, 1234), headers
+        return x
+
+    HDR = {"Host": "10.0.0.5:8080", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "panel.example.pl"}
+
+    def test_untrusted_forwarded_headers_are_ignored(self):
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}):
+            self.assertEqual(self.h("1.2.3.4", self.HDR).origin(), "10.0.0.5:8080")
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "10.0.0.1"}):
+            self.assertEqual(self.h("1.2.3.4", self.HDR).origin(), "10.0.0.5:8080")   # nie z proxy
+
+    def test_trusted_proxy_gives_https_origin(self):
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "10.0.0.1"}):
+            self.assertEqual(self.h("10.0.0.1", self.HDR).origin(), "https://panel.example.pl")
+            bad = dict(self.HDR, **{"X-Forwarded-Host": 'evil";touch /tmp/x;"'})
+            self.assertEqual(self.h("10.0.0.1", bad).origin(), "10.0.0.5:8080")
+            self.assertEqual(self.h("10.0.0.1", dict(self.HDR, **{"X-Forwarded-Proto": "gopher"})).origin(), "10.0.0.5:8080")
+
+    def test_seen_origin_only_https(self):
+        web.prism_seen_save("http://10.0.0.5:8080")
+        self.assertEqual(web.prism_seen(), "")
+        web.prism_seen_save("https://panel.example.pl")
+        self.assertEqual(web.prism_seen(), "https://panel.example.pl")
+        os.remove(web.prism_path("seen.json"))
+
+
+class UpdatesTests(unittest.TestCase):
+    def setUp(self):
+        self.state = web.CONF["STATE"]
+        os.makedirs(self.state, exist_ok=True)
+
+    def tearDown(self):
+        for f in ("update-history", "previous_version"):
+            try:
+                os.remove(os.path.join(self.state, f))
+            except OSError:
+                pass
+
+    def write(self, name, text):
+        with open(os.path.join(self.state, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_history_missing_file(self):
+        self.assertEqual(web.update_history(), [])
+
+    def test_history_parses_and_skips_garbage(self):
+        self.write("update-history", "\n".join([
+            "1700000000\t2.9.2\t2.9.3\tok\tmanual",
+            "garbage line",
+            "1700000100\t2.9.3\t2.9.4\tbroken\tauto",          # zły wynik
+            "abc\t2.9.3\t2.9.4\tok\tauto",                     # zły czas
+            "1700000200\t2.9.3\t2.9.4;rm\tok\tauto",           # zła wersja
+            "1700000300\t-\t2.9.0-RC-1\tfail\tauto",
+            "1700000400\t2.9.3\t2.9.4\trollback\tauto\textra",  # za dużo pól
+            "1700000500\t2.9.4\t2.9.3\trollback\tmanual\r"]))
+        h = web.update_history()
+        self.assertEqual([x["t"] for x in h], [1700000500, 1700000300, 1700000000])   # najnowsze pierwsze
+        self.assertEqual(h[1], {"t": 1700000300, "from": None, "to": "2.9.0-RC-1", "result": "fail", "mode": "auto"})
+
+    def test_history_limit(self):
+        self.write("update-history", "".join(f"{1700000000 + i}\t2.9.{i}\t2.9.{i + 1}\tok\tauto\n" for i in range(60)))
+        h = web.update_history()
+        self.assertEqual(len(h), 10)
+        self.assertEqual(h[0]["t"], 1700000059)
+
+    def test_previous_version(self):
+        self.assertIsNone(web.previous_version())
+        self.write("previous_version", "2.9.2\n")
+        self.assertEqual(web.previous_version(), "2.9.2")
+        self.write("previous_version", "../../etc")
+        self.assertIsNone(web.previous_version())
+
+    def test_action_builders(self):
+        self.assertEqual(web.ACTIONS["update-reinstall"][1](""), ["-y", "update", "--reinstall"])
+        self.assertEqual(web.ACTIONS["update-reinstall"][1]("2.9.3"), ["-y", "update", "--reinstall", "2.9.3"])
+        self.assertEqual(web.ACTIONS["rollback"][1](""), ["-y", "rollback"])
+        self.assertFalse({"update-reinstall", "rollback"} & web.OPERATOR_ACTIONS)
+
+
 class FakeRconServer(threading.Thread):
     """Minimalny serwer RCON jak w MC 1.7.10: typ 3 = login, 2 = komenda, inne = „Unknown request”.
     Przed odpowiedzią na komendę wysyła stary pakiet (z innym numerem), jak po przerwanej komendzie."""
@@ -1046,6 +1212,26 @@ class QaEndToEndTests(unittest.TestCase):
             st, _, _ = self.req("POST", "/api/mods", {"op": "disable", "value": "journeymap*"}, cookie=ck)
             self.assertEqual(st, 200)
 
+
+    def test_update_actions_validation(self):
+        ck = self.login("admin")
+        state = web.CONF["STATE"]
+        os.makedirs(state, exist_ok=True)
+        with mock.patch.object(web.JOB, "start", return_value=True) as js:
+            self.assertEqual(self.req("POST", "/api/action", {"action": "update-reinstall", "arg": "2.9.3;rm"}, cookie=ck)[0], 400)
+            self.assertEqual(self.req("POST", "/api/action", {"action": "update-reinstall", "arg": "2.9.3"}, cookie=ck)[0], 200)
+            self.assertEqual(js.call_args[0][2], ["-y", "update", "--reinstall", "2.9.3"])
+            self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": ""}, cookie=ck)[0], 400)  # brak poprzedniej
+            with open(os.path.join(state, "previous_version"), "w") as f:
+                f.write("2.9.2")
+            try:
+                self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": "2.9.1"}, cookie=ck)[0], 400)
+                self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": ""}, cookie=ck)[0], 200)
+                st, body, _ = self.req("GET", "/api/updates", cookie=ck)
+                self.assertEqual((st, body["previous"]), (200, "2.9.2"))
+            finally:
+                os.remove(os.path.join(state, "previous_version"))
+        self.assertEqual(self.req("GET", "/api/updates", cookie=self.login("ola"))[0], 403)
 
 if __name__ == "__main__":
     unittest.main()

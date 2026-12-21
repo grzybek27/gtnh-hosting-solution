@@ -199,6 +199,7 @@ MSG_EN = {
     'zły login lub hasło': 'wrong login or password',
     'czas profilowania: 10–600 s': 'profiling time: 10–600 s',
     'nie udało się zatrzymać profilowania': 'could not stop the profiler',
+    'brak poprzedniej wersji': 'no previous version',
     'brak kont — utwórz je: gtnh web user add <login>': 'no accounts — create one: gtnh web user add <login>',
 }
 MSG_EN_RE = [
@@ -1140,7 +1141,8 @@ PRISM_BASE = re.compile(r"^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0
 PRISM_STORED = (".jar", ".zip", ".png", ".ogg", ".jpg")
 PRISM_PRESERVE = {"servers.dat", "options.txt", "optionsof.txt", "optionsnf.txt", "optionsshaders.txt"}  # ustawienia gracza
 PRISM_DEFAULTS = {"name": "", "java": "17", "server_name": "", "server_addr": "", "join": False,
-                  "mem_min": 4096, "mem_max": 8192, "base_url": "", "token": "", "public": False}
+                  "mem_min": 4096, "mem_max": 8192, "base_url": "", "token": "", "public": False,
+                  "auto_build": True}
 _PACK_KEYS, _PRISM_ZIP, _PRISM_META = {}, {}, {}
 PRISM_LOCK = threading.Lock()
 
@@ -1199,17 +1201,27 @@ def prism_validate(d, old):
     if not (1024 <= lo <= hi <= 65536):
         raise ApiError(400, "nieprawidłowa pamięć")
     s["mem_min"], s["mem_max"] = lo, hi
-    for k in ("join", "public"):
+    for k in ("join", "public", "auto_build"):
         if k in d:
             s[k] = bool(d[k])
     return s
 
 
 def prism_defaults(host=""):
+    """host: publiczny adres panelu („https://domena”, z zaufanego proxy albo z ustawień)
+    albo nagłówek Host („host[:port]”). Nic innego nie trafia do linków graczy."""
     p = server_props()
     motd = re.sub(r"§.", "", p.get("motd", "")).strip()
     ver = read(os.path.join(CONF["STATE"], "version")).strip()
     port = p.get("server-port", "25565")
+    if host and "://" in host:
+        u = urlparse(host) if PRISM_BASE.match(host) else None
+        if u and u.hostname:
+            # Za domeną gra zwykle idzie przez rekord SRV: sam host, bez portu.
+            addr = u.hostname if u.scheme == "https" or port == "25565" else f"{u.hostname}:{port}"
+            return {"name": f"GTNH {ver}".strip(), "server_name": motd[:64] or "GT New Horizons",
+                    "server_addr": addr, "base_url": host.rstrip("/")}
+        host = ""
     if host and not PRISM_ADDR.match(host):
         host = ""          # nagłówek Host od klienta: tylko host[:port], inaczej adres kontenera
     h = host or (run(["hostname", "-I"])[1].split() or ["localhost"])[0]
@@ -1220,7 +1232,7 @@ def prism_defaults(host=""):
 
 
 def prism_effective(s, host=""):
-    dfl, e = prism_defaults(host), dict(s)
+    dfl, e = prism_defaults(s["base_url"] or host), dict(s)
     for k in ("name", "server_name", "server_addr", "base_url"):
         e[k] = e[k] or dfl[k]
     return e
@@ -1276,7 +1288,8 @@ def prism_inputs(s):
 
 
 def prism_fingerprint(s, ver):
-    h = hashlib.sha256(json.dumps([ver, {k: v for k, v in s.items() if k != "public"}], sort_keys=True).encode())
+    h = hashlib.sha256(json.dumps([ver, {k: v for k, v in s.items() if k not in ("public", "auto_build")}],
+                                  sort_keys=True).encode())
     for a, p in sorted(prism_inputs(s).items()):
         try:
             st = os.stat(p)
@@ -1535,6 +1548,7 @@ def prism_build(log, host=""):
                 "size": os.path.getsize(os.path.join(out, boot_name)), "version": ver,
                 "java": e["java"], "built": int(time.time()), "fingerprint": fp, "boot_fp": boot_fp,
                 "boot_changed": changed, "name": e["name"], "addr": e["server_addr"], "pack_url": pack_url(e),
+                "base": e["base_url"],
                 "zip": src, "count": len(idx), "total": total, "replaced": replaced,
                 "extras": sorted(files), "map": fmap}
         write_atomic(os.path.join(out, "build.json"), json.dumps(meta, ensure_ascii=False))
@@ -1578,6 +1592,97 @@ def prism_member(meta, rel):
     return size, z.open(ref)
 
 
+def prism_seen():
+    """Ostatni publiczny adres (https), pod którym admin otworzył panel przez zaufane proxy."""
+    try:
+        o = json.loads(read(prism_path("seen.json"), "{}")).get("origin", "")
+    except (ValueError, AttributeError):
+        return ""
+    return o if isinstance(o, str) and o.startswith("https://") and PRISM_BASE.match(o) else ""
+
+
+def prism_seen_save(origin):
+    if origin.startswith("https://") and PRISM_BASE.match(origin) and origin != prism_seen():
+        try:
+            os.makedirs(prism_path(), exist_ok=True)
+            write_atomic(prism_path("seen.json"), json.dumps({"origin": origin}))
+        except OSError:
+            pass
+
+
+PRISM_AUTO_QUIET = 120   # s spokoju po aktualizacji/zadaniu, zanim auto-budowa ruszy
+
+
+def prism_auto_state():
+    try:
+        d = json.loads(read(prism_path("auto.json"), "{}"))
+    except ValueError:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def prism_auto_reason(now=None):
+    """None: nic do zrobienia; "wait": trzeba poczekać; (powód, klucz): budować.
+    Auto-budowa tylko po zmianie wersji GTNH albo formatu build.json, nigdy po zmianie dodatków."""
+    now = now or time.time()
+    s, m = prism_settings(), prism_meta()
+    vpath = os.path.join(CONF["STATE"], "version")
+    ver = read(vpath).strip()
+    if not s.get("auto_build") or not m or not ver:
+        return None
+    reason = "version" if m.get("version") != ver else "format" if not m.get("public_file") else None
+    if not reason:
+        return None
+    key = f"{ver}|{reason}"
+    if prism_auto_state().get("failed") == key:
+        return None          # ta sama przyczyna już raz padła: czekamy na zmianę albo ręczną budowę
+    if JOB.running or now - JOB.ended < PRISM_AUTO_QUIET:
+        return "wait"
+    try:
+        if now - os.stat(vpath).st_mtime < PRISM_AUTO_QUIET:
+            return "wait"
+    except OSError:
+        return None
+    if systemd_show("gtnh-update.service", "ActiveState").get("ActiveState") in ("activating", "active", "deactivating"):
+        return "wait"
+    return reason, key
+
+
+def prism_auto_tick(now=None):
+    r = prism_auto_reason(now)
+    if not isinstance(r, tuple):
+        return r
+    reason, key = r
+    ver = key.split("|")[0]
+    # Bez requestu: zapisany adres, ostatnio widziany adres admina albo adres z poprzedniej budowy.
+    host = prism_seen() or (prism_meta() or {}).get("base", "")
+    what = f"nowa wersja GTNH {ver}" if reason == "version" else "nowy format paczki"
+
+    def run(log):
+        log(f"› Automatyczna budowa paczki klienta: {what}")
+        last = {"t": int(time.time()), "reason": reason, "version": ver}
+        try:
+            prism_build(log, host)
+        except BaseException as e:
+            write_atomic(prism_path("auto.json"), json.dumps({"last": {**last, "ok": False, "error": str(e)[:300]},
+                                                               "failed": key}, ensure_ascii=False))
+            audit("-", "system", "-", "prism-auto-build", what, False)
+            raise
+        write_atomic(prism_path("auto.json"), json.dumps({"last": {**last, "ok": True}, "failed": None}))
+        audit("-", "system", "-", "prism-auto-build", what, True)
+    return reason if JOB.start("prism-auto", "Automatyczna budowa paczki klienta", run) else "wait"
+
+
+def prism_auto_loop():
+    time.sleep(20)
+    while True:
+        try:
+            prism_auto_tick()
+        except Exception as e:  # pętla nie może umrzeć
+            print(f"gtnh-web: auto-budowa paczki: {e}", flush=True)
+        time.sleep(60)
+
+
 def prism_status(admin, host=""):
     s = prism_settings()
     ver = read(os.path.join(CONF["STATE"], "version")).strip()
@@ -1601,7 +1706,7 @@ def prism_status(admin, host=""):
     extras = {d: [{"name": rel, "size_kb": kb(p),
                    "replaces": keys.get(mod_key(rel)) if d == "mods" and rel.endswith(".jar") else None}
                   for rel, p in _walk(client_path(d))] for d in CLIENT_DIRS}
-    res.update(settings=s, defaults=prism_defaults(host), extras=extras,
+    res.update(settings=s, defaults=prism_defaults(host), extras=extras, auto=prism_auto_state(),
                cached=bool(ver and prism_cache_file(ver, s["java"])))
     return res
 
@@ -1615,7 +1720,7 @@ class Job:
     def __init__(self):
         self.lock = threading.Lock()
         self.name, self.label, self.output, self.rc, self.running, self.started = None, None, [], None, False, None
-        self._saved = 0
+        self._saved, self.ended = 0, 0
 
     def save(self, force=False):
         """Ostatnie zadanie na dysku, żeby restart panelu go nie zgubił (najwyżej raz na 2 s)."""
@@ -1664,6 +1769,7 @@ class Job:
             try:
                 self._run(args)
             finally:
+                self.ended = time.time()
                 self.save(force=True)
         self.save(force=True)
         threading.Thread(target=go, daemon=True).start()
@@ -1728,11 +1834,33 @@ ACTIONS = {
     "rebuild": ("Przebudowa serwera", lambda a: ["-y", "rebuild"]),
     "doctor": ("Diagnostyka", lambda a: ["doctor"]),
     "cleanup": ("Sprzątanie", lambda a: ["-y", "cleanup"]),
+    "update-reinstall": ("Wymuszona aktualizacja GTNH", lambda a: ["-y", "update", "--reinstall", *([a] if a else [])]),
+    "rollback": ("Powrót do poprzedniej wersji GTNH", lambda a: ["-y", "rollback"]),
     "profile-health": ("Raport zdrowia (spark)", lambda a: ["profile", "health"]),
     # arg: "<sekundy>" albo "<sekundy>:upload" — bez :upload profil zostaje na serwerze (--local)
     "profile": ("Profilowanie (spark)", lambda a: ["profile", a.split(":")[0], *([] if a.endswith(":upload") else ["--local"])]),
 }
 PROFILE_ARG = re.compile(r"^([1-9][0-9]{1,2})(:upload)?$")
+STATE_VER = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")   # jak state_set w gtnh
+
+
+def previous_version():
+    v = read(os.path.join(CONF["STATE"], "previous_version")).strip()
+    return v if STATE_VER.match(v) else None
+
+
+def update_history(limit=10):
+    """state/update-history: epoch, z, do, wynik (ok|fail|rollback), tryb (manual|auto); najnowsze na końcu."""
+    out = []
+    for line in read(os.path.join(CONF["STATE"], "update-history")).splitlines()[-50:]:
+        p = line.rstrip("\r").split("\t")
+        if len(p) != 5 or not p[0].isdigit() or p[3] not in ("ok", "fail", "rollback") or p[4] not in ("manual", "auto"):
+            continue
+        if not all(x == "-" or STATE_VER.match(x) for x in p[1:3]):
+            continue
+        out.append({"t": int(p[0]), "from": None if p[1] == "-" else p[1], "to": None if p[2] == "-" else p[2],
+                    "result": p[3], "mode": p[4]})
+    return out[::-1][:limit]
 
 
 def spark_dumps():
@@ -2026,7 +2154,7 @@ PERMS = {
     "api_get_subackups_download": "admin", "api_get_logfile": "viewer",
     "api_get_users": "admin", "api_get_audit": "admin",
     "api_get_prism": "viewer", "api_get_prism_download": "viewer",
-    "api_get_profile": "admin", "api_post_profile_cancel": "operator",
+    "api_get_profile": "admin", "api_post_profile_cancel": "operator", "api_get_updates": "admin",
 }
 OPERATOR_ACTIONS = {"start", "stop", "restart", "stop-now", "restart-now", "backup", "check", "doctor", "profile-health"}
 
@@ -2065,6 +2193,17 @@ class Handler(BaseHTTPRequestHandler):
             return False
         allowed = (CONF.get("WEB_PROXY_FROM") or "").replace(",", " ").split()
         return self.client_address[0] in allowed  # pusta lista = nikomu nie ufamy
+
+    def origin(self):
+        """Adres, pod którym klient widzi panel. Za zaufanym proxy: X-Forwarded-Proto + X-Forwarded-Host
+        (albo Host) → „https://domena”. Inaczej sam nagłówek Host: nagłówki X-Forwarded-* od
+        niezaufanego klienta nigdy nie zmieniają linków dla graczy."""
+        if self._peer_trusted():
+            proto = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+            host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
+            if proto in ("http", "https") and PRISM_ADDR.match(host):
+                return f"{proto}://{host}"
+        return self.headers.get("Host", "")
 
     def ip(self):
         """Adres klienta; za zaufanym reverse proxy (WEB_TRUST_PROXY) z X-Forwarded-For."""
@@ -2356,8 +2495,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "nieprawidłowa nazwa backupu")
         if a == "su-restore":
             su_backup_path(arg)
-        if a == "update" and arg and not VERSION_RE.match(arg):
+        if a in ("update", "update-reinstall") and arg and not VERSION_RE.match(arg):
             raise ApiError(400, "nieprawidłowa wersja")
+        if a == "rollback":
+            if arg:
+                raise ApiError(400, "nieprawidłowa operacja")
+            if not previous_version():
+                raise ApiError(400, "brak poprzedniej wersji")
         if a == "profile":
             m = PROFILE_ARG.match(arg or "60")
             if not m or not 10 <= int(m.group(1)) <= 600:
@@ -2465,6 +2609,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True})
 
     # --- schedule
+    def api_get_updates(self, q):
+        s, m = prism_settings(), prism_meta()
+        return self._send(200, {
+            "version": read(os.path.join(CONF["STATE"], "version")).strip() or None,
+            "previous": previous_version(), "history": update_history(),
+            "channel": CONF.get("PACK_CHANNEL") or "stable", "autoupdate": autoupdate_info(),
+            "prism": {"auto_build": bool(s.get("auto_build")), "auto": prism_auto_state(),
+                      "built": {"version": m.get("version"), "built": m.get("built")} if m else None}})
+
     def api_get_profile(self, q):
         return self._send(200, {"dumps": spark_dumps()})
 
@@ -2546,7 +2699,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- instancja Prism (packwiz)
     def api_get_prism(self, q):
-        return self._send(200, prism_status(self.role == "admin", self.headers.get("Host", "")))
+        o = self.origin()
+        if self.role == "admin":
+            prism_seen_save(o)
+        return self._send(200, prism_status(self.role == "admin", o))
 
     def api_post_prism(self, q):
         d = self._json()
@@ -2568,8 +2724,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "nie ma takiego pliku")
             os.remove(p)
         elif op == "build":
-            host = self.headers.get("Host", "")
-            if not JOB.start("prism", "Budowanie instancji Prism", lambda log: prism_build(log, host)):
+            host = self.origin()
+            prism_seen_save(host)
+            if not JOB.start("prism", "Budowanie paczki klienta", lambda log: prism_build(log, host)):
                 raise ApiError(409, "trwa inna operacja")
         else:
             raise ApiError(400, "nieprawidłowa operacja")
@@ -2900,6 +3057,7 @@ def main():
     if not load_users():
         print(f"Brak kont w {USERS_FILE} — utwórz: gtnh web user add <login> --role admin", flush=True)
     threading.Thread(target=METRICS.loop, daemon=True).start()
+    threading.Thread(target=prism_auto_loop, daemon=True).start()
     srv = ThreadingHTTPServer((bind, port), Handler)
     srv.daemon_threads = True
     print(f"gtnh-web: http://{bind}:{port}/", flush=True)

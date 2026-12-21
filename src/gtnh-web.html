@@ -3,7 +3,16 @@
 <head>
 <meta charset="utf-8">
 <script>try { const a = localStorage.getItem("gtnh-accent"); if (a) document.documentElement.dataset.accent = a; } catch (e) {}</script>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d0e11" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f4f2" media="(prefers-color-scheme: light)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="GTNH">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <title>GTNH panel</title>
 <meta name="claude:search" content="Panel administracyjny serwera Minecraft GT New Horizons. Pokazuje stan serwera, TPS, graczy i zużycie zasobów na wykresach, daje konsolę, przeglądarkę i edytor plików, ustawienia serwera, JVM i RCON, mody oraz backupy. Ciemny interfejs z menu po lewej, w stylu paneli do hostingu gier.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -49,7 +58,7 @@ button.danger.fill{background:var(--bad);border-color:var(--bad);color:#fff}
 .ghost{background:none;border-color:transparent}
 .ghost:hover:not(:disabled){background:var(--card2);border-color:var(--line)}
 button.icon{padding:0;width:38px}
-button.sm{min-height:32px;padding:0 10px;font-size:13px}
+button.sm,.btn.sm{min-height:32px;padding:0 10px;font-size:13px}
 button.sm.icon{width:32px}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 input,select,textarea{font:16px Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 11px;min-height:40px;width:100%}
@@ -64,7 +73,7 @@ label.f small{color:var(--faint);font-weight:400}
 [hidden]{display:none!important}
 
 /* layout */
-#app{display:grid;grid-template-columns:248px minmax(0,1fr);height:100%}
+#app{display:grid;grid-template-columns:248px minmax(0,1fr);height:var(--vvh,100%)}
 aside{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 14px;gap:18px;overflow-y:auto}
 .brand{display:flex;align-items:center;gap:11px;padding:0 6px}
 .brand b{font:700 19px var(--head);letter-spacing:.01em}
@@ -85,7 +94,7 @@ main{overflow-y:auto;height:100%;display:flex;flex-direction:column}
 #menuBtn{display:none}
 @media(max-width:900px){
   #app{grid-template-columns:minmax(0,1fr)}
-  aside{position:fixed;inset:0 auto 0 0;width:270px;z-index:30;transform:translateX(-105%);transition:transform .2s}
+  aside{position:fixed;inset:0 auto 0 0;width:270px;z-index:36;transform:translateX(-105%);transition:transform .2s}
   aside.open{transform:none;box-shadow:0 0 0 100vmax rgba(0,0,0,.45)}
   #menuBtn{display:inline-flex}
 }
@@ -113,7 +122,7 @@ main{overflow-y:auto;height:100%;display:flex;flex-direction:column}
 /* overview */
 .hero{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 @media(max-width:1100px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:480px){.hero{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){.hero{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.kpi{padding:12px 14px}.kpi .v{font-size:26px}.kpi .v small{font-size:14px}.kpi .v.sm{font-size:17px}.kpi .s{font-size:12px}}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;display:grid;gap:2px}
 .kpi .k{font-size:13px;color:var(--dim);font-weight:500;display:flex;align-items:center;gap:8px}
 .kpi .v{font:600 34px/1.1 var(--head);margin-top:4px;white-space:nowrap}
@@ -172,7 +181,7 @@ td.act button{margin-left:4px}
 .crumbs button{min-height:30px;padding:0 8px;background:none;border-color:transparent}
 .crumbs button:hover{background:var(--card2)}
 .drop{outline:2px dashed var(--acc);outline-offset:-6px}
-@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--dim)}.stack td:empty{display:none}.stack td.act{text-align:start}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--dim)}.stack td:empty{display:none}.stack td.act{text-align:start}.stack td:first-child,.stack td.act{padding-inline-start:0}.stack td:first-child::before,.stack td.act::before{display:none}.stack td:first-child{font-weight:500}.stack td.act{padding-top:6px}.stack td.act button:first-child{margin-left:0}.stack tbody tr+tr{border-top:1px solid var(--line)}.stack tbody tr:hover{background:none}}
 
 /* tabs, forms */
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);overflow-x:auto}
@@ -180,6 +189,7 @@ td.act button{margin-left:4px}
 .tabs button.on{color:var(--acc);border-bottom-color:var(--acc)}
 .form{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:14px 18px;align-items:end}
 .kpi .v.sm{font-size:22px;white-space:normal}
+.sw.sw-sm{min-height:34px}
 .sw{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);font-size:14px;cursor:pointer;min-height:40px}
 .sets{display:grid}
 .set{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,360px);gap:8px 28px;align-items:center;padding:15px 0;border-top:1px solid var(--line)}
@@ -197,7 +207,7 @@ details.more>.sets>.set:first-child{border-top:1px solid var(--line);padding-top
 .set>.c{display:flex;justify-content:flex-end;gap:8px;align-items:center}
 .set.changed>.l b::after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--hot);margin-left:8px;vertical-align:middle}
 .set.changed input:not(.tg),.set.changed select{border-color:var(--hot)}
-@media(max-width:700px){.set{grid-template-columns:minmax(0,1fr)}.set>.c{justify-content:flex-start}}
+@media(max-width:700px){.set,#upBody .set{grid-template-columns:minmax(0,1fr)}.set>.c{justify-content:flex-start}}
 .card>.desc{margin:-6px 0 0;color:var(--dim);font-size:14px}
 .modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}
 .mode{border:1px solid var(--line);border-radius:12px;padding:14px 16px;cursor:pointer;display:grid;gap:4px;background:var(--bg);text-align:left;white-space:normal;min-height:0;align-content:start;justify-content:stretch}
@@ -259,6 +269,49 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
 .role{font-size:11.5px;padding:2px 8px;border-radius:99px;background:var(--line);color:var(--dim);font-weight:600}
 .role.admin{background:color-mix(in srgb,var(--hot) 20%,transparent);color:var(--hot)}
 .role.operator{background:color-mix(in srgb,var(--acc) 20%,transparent);color:var(--acc)}
+/* telefon: dotyk ≥ 44 px, układ do 600 px, wcięcia ekranu w trybie standalone */
+@media(pointer:coarse){
+  button,.btn,button.sm,.btn.sm,.tabs button,.seg button,.crumbs button{min-height:44px;min-width:44px}
+  button.icon,button.sm.icon,.btn.icon{width:44px}
+  input:not([type=checkbox]):not([type=file]),select{min-height:44px!important}
+  .sw,.sw.sw-sm,.mode{min-height:44px}
+  nav a{min-height:44px}
+  .swatches{gap:16px;padding:4px}
+  .swatches button{position:relative;min-width:0;min-height:0}
+  .swatches button::before{content:"";position:absolute;inset:-11px;border-radius:50%}
+  input.tg,.sw input{width:50px;height:30px}
+  input.tg::after,.sw input::after{width:24px;height:24px}
+  input.tg:checked::after,.sw input:checked::after{left:23px}
+  .pick button{min-height:44px}
+}
+@media(max-width:600px){
+  h1{font-size:22px}
+  .top{gap:10px;padding:max(10px,env(safe-area-inset-top)) 12px 10px}
+  .top>.row{width:100%;flex-wrap:nowrap}
+  .top>.row>button{flex:1;padding:0 8px}
+  .top h1{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #addrBtn{padding:0;width:44px}
+  #addr{display:none}
+  .page{padding:14px 12px 28px;gap:12px}
+  #proxyBanner{padding:14px 12px 0}
+  .card{padding:14px}
+  .tw{max-height:none!important;overflow-y:visible!important}
+  #p-console{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  #p-console>.row:first-child>.grow{flex:1 1 150px;max-width:none!important}
+  #p-console>.row:first-child>:is(button,a){order:1}
+  #p-console>.row:first-child>:is(select,label){order:2}
+  #p-console>.row:first-child>select{flex:1 1 140px}
+  .term{min-height:160px;padding:10px 12px;font-size:12px}
+  .cmdline{padding:4px 4px 4px 12px}
+  #fCard input#fFilter{width:100%!important;flex-basis:100%}
+  .modal{align-items:end;padding:0}
+  .modal>div,.modal>div.wide{width:100%;border-radius:16px 16px 0 0;padding-bottom:max(22px,env(safe-area-inset-bottom))}
+  #editor .bar{padding-top:max(10px,env(safe-area-inset-top))}
+  aside{padding-top:max(18px,env(safe-area-inset-top));padding-bottom:max(18px,env(safe-area-inset-bottom))}
+  #dock{left:12px;width:calc(100% - 24px);bottom:max(12px,env(safe-area-inset-bottom))}
+  #toasts{right:12px;bottom:max(12px,env(safe-area-inset-bottom));width:calc(100% - 24px)}
+  .savebar{bottom:max(8px,env(safe-area-inset-bottom))}
+}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
@@ -358,7 +411,7 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
       <div class="grid g3">
         <div class="card"><h2>Serwer</h2><dl class="kv" id="infoSrv"></dl></div>
         <div class="card"><h2>Kontener</h2><dl class="kv" id="infoCt"></dl></div>
-        <div class="card"><h2>Backupy</h2><dl class="kv" id="infoBk"></dl><div class="row"><button class="sm" data-act="backup" data-min="operator"><svg class="i"><use href="#i-archive"/></svg>Backup teraz</button><a class="btn sm" href="#backups" style="min-height:32px">Wszystkie</a></div></div>
+        <div class="card"><h2>Backupy</h2><dl class="kv" id="infoBk"></dl><div class="row"><button class="sm" data-act="backup" data-min="operator"><svg class="i"><use href="#i-archive"/></svg>Backup teraz</button><a class="btn sm" href="#backups">Wszystkie</a></div></div>
       </div>
     </section>
 
@@ -401,7 +454,7 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
       <div id="plBanner"></div>
       <div class="grid g2">
         <div class="card"><header><h2>Online</h2><span class="tag acc" id="plCount">0</span></header><div class="tw"><table><tbody id="plOnline"></tbody></table></div></div>
-        <div class="card"><header><h2>Whitelista</h2><label class="sw" style="min-height:34px"><span>Włączona</span><input type="checkbox" id="wlOn"></label></header>
+        <div class="card"><header><h2>Whitelista</h2><label class="sw sw-sm"><span>Włączona</span><input type="checkbox" id="wlOn"></label></header>
           <form class="row" id="wlForm" data-min="operator"><input id="wlNick" placeholder="Nick gracza" maxlength="16" class="grow" style="width:auto"><button class="pri">Dodaj</button></form>
           <div class="tw" style="max-height:520px;overflow:auto"><table><tbody id="wlList"></tbody></table></div></div>
       </div>
@@ -946,7 +999,7 @@ async function loadProfiles() {
   if (!can("admin")) return;
   try {
     const r = await api("/api/profile");
-    $("#spDumps").innerHTML = r.dumps.map(x => `<tr><td class="mono" style="font-size:12.5px">${esc(x.name)}</td><td class="r faint">${when(x.mtime)}</td><td class="r faint">${bytes(x.size_kb * 1024)}</td><td class="act"><a class="btn sm icon ghost" style="min-height:32px" title="${esc(T("Pobierz"))}" href="/api/files/download?path=${encodeURIComponent(x.path)}">${ico("down")}</a></td></tr>`).join("");
+    $("#spDumps").innerHTML = r.dumps.map(x => `<tr><td class="mono" style="font-size:12.5px">${esc(x.name)}</td><td class="r faint">${when(x.mtime)}</td><td class="r faint">${bytes(x.size_kb * 1024)}</td><td class="act"><a class="btn sm icon ghost" title="${esc(T("Pobierz"))}" href="/api/files/download?path=${encodeURIComponent(x.path)}">${ico("down")}</a></td></tr>`).join("");
   } catch (e) {}
 }
 function spUpdate() {
@@ -1165,6 +1218,9 @@ function addLines(lines, forced) {
   scrollTerm();
 }
 function scrollTerm() { if ($("#logFollow").checked) { const t = $("#term"); t.scrollTop = t.scrollHeight; } }
+// telefon: klawiatura zmniejsza okno, a log ma dalej trzymać się dołu, pole komendy zostaje nad klawiaturą
+if (window.ResizeObserver) new ResizeObserver(() => scrollTerm()).observe($("#term"));
+$("#cmdIn").addEventListener("focus", () => setTimeout(() => { scrollTerm(); $("#cmdForm").scrollIntoView({ block: "nearest" }); }, 350));
 function rerender() { const t = $("#term"); t.textContent = ""; const f = document.createDocumentFragment(); logLines.filter(([l, c]) => passes(l, c)).slice(-3000).forEach(([l, c]) => f.append(lineEl(l, c))); t.append(f); scrollTerm(); }
 $("#logFilter").oninput = rerender; $("#logLevel").onchange = rerender;
 $("#logClear").onclick = () => { logLines = []; $("#term").textContent = ""; };
@@ -1210,7 +1266,7 @@ function renderFiles() {
   const tt = k => esc(T(k));
   $("#fList").innerHTML = up + rows.map(e => {
     const p = esc(join(fpath, e.name));
-    return `<tr><td><span class="fname ${e.dir ? "d" : ""}" data-${e.dir ? "go" : "open"}="${p}">${ico(e.dir ? "folder" : "file")}${esc(e.name)}</span></td><td class="r faint">${e.dir ? "" : bytes(e.size)}</td><td class="faint">${when(e.mtime)}</td><td class="act">${e.dir ? "" : `<button class="sm icon ghost" title="${tt("Edytuj")}" data-edit="${p}">${ico("edit")}</button><a class="btn sm icon ghost" style="min-height:32px" title="${tt("Pobierz")}" href="/api/files/download?path=${encodeURIComponent(join(fpath, e.name))}">${ico("down")}</a>`}<button class="sm icon ghost" title="${tt("Zmień nazwę")}" data-ren="${p}">${ico("rename")}</button><button class="sm icon ghost danger" title="${tt("Usuń")}" data-del="${p}" data-dir="${e.dir ? 1 : ""}">${ico("trash")}</button></td></tr>`;
+    return `<tr><td><span class="fname ${e.dir ? "d" : ""}" data-${e.dir ? "go" : "open"}="${p}">${ico(e.dir ? "folder" : "file")}${esc(e.name)}</span></td><td class="r faint">${e.dir ? "" : bytes(e.size)}</td><td class="faint">${when(e.mtime)}</td><td class="act">${e.dir ? "" : `<button class="sm icon ghost" title="${tt("Edytuj")}" data-edit="${p}">${ico("edit")}</button><a class="btn sm icon ghost" title="${tt("Pobierz")}" href="/api/files/download?path=${encodeURIComponent(join(fpath, e.name))}">${ico("down")}</a>`}<button class="sm icon ghost" title="${tt("Zmień nazwę")}" data-ren="${p}">${ico("rename")}</button><button class="sm icon ghost danger" title="${tt("Usuń")}" data-del="${p}" data-dir="${e.dir ? 1 : ""}">${ico("trash")}</button></td></tr>`;
   }).join("") + (rows.length ? "" : `<tr><td colspan="4" class="faint">${T(f ? "Nic nie pasuje" : "Pusty katalog")}</td></tr>`);
   let hint = "";
   if (fpath.startsWith("server/config")) hint = `<div class="banner info"><p>${T("Pliki w <b>server/config</b> są nadpisywane przy aktualizacji GTNH. Żeby zmiana przetrwała, w edytorze kliknij <b>Zapisz jako manualny</b> albo dodaj plik w <a href=\"#mods/cfg\">Configach manualnych</a>.")}</p></div>`;
@@ -1775,7 +1831,7 @@ async function loadBackups() {
   $("#bkKpi").innerHTML = k("Backupów", SU.backups.length, esc(f.backups_to_keep ? `max ${f.backups_to_keep}` : "")) + k("Zajmują", mb(total), T("na dysku")) + k("Ostatni", last ? when(last.mtime) : "—", "ServerUtilities") + k("Co ile", f.backup_timer ? T("co {0} h", esc(f.backup_timer)) : "—", T(enabled ? "włączony" : "wyłączony"));
   $("#bkFolder").textContent = SU.folder || "";
   $("#bkList").innerHTML = SU.backups.length ? SU.backups.map(b => `<tr><td><b>${when(b.mtime)}</b></td><td class="mono faint" style="font-size:12.5px">${esc(b.name)}</td><td class="r">${mb(b.size_mb)}</td>
-    <td class="act" data-min="admin"><a class="btn sm icon ghost" style="min-height:32px" title="${esc(T("Pobierz"))}" href="/api/subackups/download?name=${encodeURIComponent(b.name)}">${ico("down")}</a><button class="sm" data-sur="${esc(b.name)}">${T("Przywróć")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-sud="${esc(b.name)}">${ico("trash")}</button></td></tr>`).join("")
+    <td class="act" data-min="admin"><a class="btn sm icon ghost" title="${esc(T("Pobierz"))}" href="/api/subackups/download?name=${encodeURIComponent(b.name)}">${ico("down")}</a><button class="sm" data-sur="${esc(b.name)}">${T("Przywróć")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-sud="${esc(b.name)}">${ico("trash")}</button></td></tr>`).join("")
     : `<tr><td colspan="4" class="faint">${T("Brak backupów. ServerUtilities zrobi pierwszy według harmonogramu albo po kliknięciu „Backup teraz”.")}</td></tr>`;
   SUv = {...f};
   const SU_MAIN = ["enable_backups", "backup_timer", "backups_to_keep", "need_online_players"];
@@ -1793,7 +1849,7 @@ async function loadBackups() {
     <div class="chips">${RS_PRESETS.map(([s, n]) => `<button class="sm" data-rs="${esc(s)}">${T(n)}</button>`).join("")}<button class="sm" data-rs="">${T("własny…")}</button></div>
     <div class="sets"><div class="set"><div class="l"><b>${T("Ostrzeżenia (sekundy przed)")}</b><small>${T("np. 300 60 30 10 5")}</small></div><div class="c"><input data-bk="RESTART_WARN" value="${esc(conf.values.RESTART_WARN || "")}" autocomplete="off"></div></div></div>`;
   $("#gbList").innerHTML = SU.gtnh.length ? SU.gtnh.map(b => `<tr><td><b>${when(b.mtime)}</b></td><td>${esc(b.version)}</td><td><span class="tag ${b.tag === "update" ? "warn" : b.tag === "manual" ? "acc" : ""}">${esc(b.tag)}</span></td><td class="r">${mb(b.size_mb)}</td>
-    <td class="act" data-min="admin"><a class="btn sm icon ghost" style="min-height:32px" title="${esc(T("Pobierz"))}" href="/api/backups/download?name=${encodeURIComponent(b.name)}">${ico("down")}</a><button class="sm" data-gbr="${esc(b.name)}">${T("Przywróć")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-gbd="${esc(b.name)}">${ico("trash")}</button></td></tr>`).join("")
+    <td class="act" data-min="admin"><a class="btn sm icon ghost" title="${esc(T("Pobierz"))}" href="/api/backups/download?name=${encodeURIComponent(b.name)}">${ico("down")}</a><button class="sm" data-gbr="${esc(b.name)}">${T("Przywróć")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-gbd="${esc(b.name)}">${ico("trash")}</button></td></tr>`).join("")
     : `<tr><td colspan="5" class="faint">${T("Brak pełnych kopii.")}</td></tr>`;
 }
 const confirmWord = async (title, text) => { const n = await ask({title, text, input: "", ok: "Przywróć", danger: true}); if (n === null) return false; if (n.trim().toUpperCase() === T("PRZYWRÓĆ")) return true; toast(T("Nie potwierdzono — anulowano"), true); return false; };
@@ -1907,6 +1963,13 @@ async function boot() {
   route();
 }
 boot();
+// iOS nie zmniejsza układu pod klawiaturę: wysokość aplikacji bierzemy z widocznej części ekranu
+if (window.visualViewport) {
+  const vv = window.visualViewport, fit = () => document.documentElement.style.setProperty("--vvh", Math.round(vv.height * vv.scale) + "px");
+  vv.addEventListener("resize", fit); fit();
+}
+// PWA: service worker tylko dla powłoki (HTML, ikony, manifest); /api/, /prism/ i /client/ zawsze z sieci
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 </script>
 </body>

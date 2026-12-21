@@ -36,6 +36,10 @@ The engine fetches `install/gtnh-install.sh` and `src/` from the URL in `COMMUNI
 | **Updates** | **Backups** |
 | ![Updates](docs/img/updates.png) | ![Backups](docs/img/backups.png) |
 
+**On a phone**: every page works at 360 px and the panel installs as an app (PWA).
+
+![Panel on a phone: overview, console and menu](docs/img/mobile.png)
+
 More in [docs/img](docs/img): configuration, files, system, users and the login page.
 
 ## How it works

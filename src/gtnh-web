@@ -34,6 +34,7 @@ import tempfile
 import threading
 import sys
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
@@ -2546,6 +2547,116 @@ class ApiError(Exception):
         self.code = code
 
 
+# ── PWA: manifest, ikony i service worker ────────────────────────────────────
+# Ikony rysujemy sami (bez PIL) z logo panelu: sześciokąt w motywie GregTech.
+# Service worker cache'uje tylko powłokę; /api/, /prism/ i /client/ zawsze idą do serwera.
+PWA_BG = "#0d0e11"
+_RGB = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+ICON_LAYERS = (("hex", 14.0, "#ff8a2a"), ("hex", 6.5, "#121317"), ("dot", 2.4, "#ffb347"))   # jak #i-logo, viewBox 32
+ICON_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<path d="M16 2 28.1 9v14L16 30 3.9 23V9Z" fill="#ff8a2a"/>'
+            '<path d="M16 9.5 21.6 12.75v6.5L16 22.5l-5.6-3.25v-6.5Z" fill="#121317"/>'
+            '<circle cx="16" cy="16" r="2.4" fill="#ffb347"/></svg>')
+PWA_SW = r"""// Service worker panelu GTNH: tylko powłoka (HTML, manifest, ikony), żeby panel startował jak aplikacja.
+// Dane nigdy nie trafiają do cache: /api/, /prism/ i /client/ przechodzą bez dotykania.
+const CACHE = "gtnh-shell-v1";
+const SHELL = ["/", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png"];
+const SKIP = /^\/(api|prism|client)(\/|$)/;
+self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
+self.addEventListener("activate", e => e.waitUntil(caches.keys()
+  .then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+self.addEventListener("fetch", e => {
+  const r = e.request, u = new URL(r.url);
+  if (r.method !== "GET" || u.origin !== self.location.origin || SKIP.test(u.pathname)) return;
+  const nav = r.mode === "navigate";
+  if (nav && u.pathname !== "/" && u.pathname !== "/index.html") return;
+  if (!nav && !SHELL.includes(u.pathname)) return;
+  const key = nav ? "/" : u.pathname;
+  // najpierw sieć (świeży panel po aktualizacji), cache tylko gdy serwer nie odpowiada
+  e.respondWith(fetch(r).then(res => {
+    if (res.ok && res.type === "basic" && !res.redirected) { const c = res.clone(); caches.open(CACHE).then(x => x.put(key, c)); }
+    return res;
+  }).catch(() => caches.match(key).then(m => m || Response.error())));
+});
+"""
+
+
+def pwa_manifest():
+    icons = [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+             {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+             {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+             {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}]
+    return {"name": "GTNH panel", "short_name": "GTNH", "id": "/", "start_url": "/", "scope": "/",
+            "display": "standalone", "orientation": "any", "background_color": PWA_BG, "theme_color": PWA_BG,
+            "description": "GT New Horizons server panel", "icons": icons}
+
+
+def _hex_dist(x, y, r):
+    """Odległość ze znakiem od sześciokąta foremnego z wierzchołkiem u góry (r = promień wpisany)."""
+    x, y = abs(y), abs(x)                       # wzór ma płaskie boki u góry, więc zamieniamy osie
+    d = 2 * min(-0.866025404 * x + 0.5 * y, 0.0)
+    x, y = x + d * 0.866025404, y - d * 0.5
+    x -= max(-0.577350269 * r, min(0.577350269 * r, x))
+    y -= r
+    return (x * x + y * y) ** 0.5 * (1 if y > 0 else -1)
+
+
+def png_rgba(w, h, raw):
+    """Minimalny koder PNG (RGBA 8 bit); raw = wiersze z bajtem filtra 0 na początku."""
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+_ICONS = {}
+
+
+def icon_png(size, scale=1.0, bg=None):
+    """Logo w rozmiarze size×size; scale < 1 zostawia margines (maskable: strefa bezpieczna 80%), bg = pełne tło."""
+    key = (size, scale, bg)
+    if key in _ICONS:
+        return _ICONS[key]
+    k = size / 32 * scale                       # piksele na jednostkę viewBoxa
+    c = size / 2
+    base = (*_RGB(bg), 255) if bg else (0, 0, 0, 0)
+    layers = [(kind, r * (0.866025404 if kind == "hex" else 1), _RGB(col)) for kind, r, col in ICON_LAYERS]
+    reach = 14 * k + 1                          # poza tym promieniem tylko tło
+    raw = bytearray()
+    for j in range(size):
+        raw.append(0)
+        y = j + 0.5 - c
+        for i in range(size):
+            x = i + 0.5 - c
+            px = list(base)
+            if abs(x) < reach and abs(y) < reach:
+                ux, uy = x / k, y / k
+                for kind, r, rgb in layers:
+                    dist = _hex_dist(ux, uy, r) if kind == "hex" else (ux * ux + uy * uy) ** 0.5 - r
+                    a = min(1.0, max(0.0, 0.5 - dist * k))      # wygładzanie krawędzi z odległości
+                    if a <= 0:
+                        break                   # warstwy są zagnieżdżone: poza tą nie ma kolejnych
+                    oa = px[3] / 255
+                    na = a + oa * (1 - a)
+                    for n in range(3):
+                        px[n] = round((rgb[n] * a + px[n] * oa * (1 - a)) / na) if na else 0
+                    px[3] = round(na * 255)
+            raw += bytes(px)
+    _ICONS[key] = png_rgba(size, size, raw)
+    return _ICONS[key]
+
+
+PWA_FILES = {
+    "/manifest.webmanifest": lambda: (json.dumps(pwa_manifest(), ensure_ascii=False).encode(), "application/manifest+json"),
+    "/sw.js": lambda: (PWA_SW.encode(), "text/javascript; charset=utf-8"),
+    "/icon.svg": lambda: (ICON_SVG.encode(), "image/svg+xml"),
+    "/icon-192.png": lambda: (icon_png(192), "image/png"),
+    "/icon-512.png": lambda: (icon_png(512), "image/png"),
+    "/icon-maskable-512.png": lambda: (icon_png(512, 0.72, PWA_BG), "image/png"),
+    "/apple-touch-icon.png": lambda: (icon_png(180, 0.8, PWA_BG), "image/png"),
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "gtnh-web"
     protocol_version = "HTTP/1.1"
@@ -2675,8 +2786,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(500, "Brak pliku gtnh-web.html".encode(), "text/plain; charset=utf-8")
             csp = ("default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
                    "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
-                   "font-src https://fonts.gstatic.com; img-src 'self' data: https://mc-heads.net; connect-src 'self'")
+                   "font-src https://fonts.gstatic.com; img-src 'self' data: https://mc-heads.net; connect-src 'self'; "
+                   "manifest-src 'self'; worker-src 'self'")
             return self._send(200, html.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": csp})
+        if method == "GET" and path in PWA_FILES:
+            body, ctype = PWA_FILES[path]()
+            extra = {"Cache-Control": "no-cache" if path in ("/sw.js", "/manifest.webmanifest") else "public, max-age=86400"}
+            if path in ("/sw.js", "/icon.svg"):
+                extra["Content-Security-Policy"] = "default-src 'self'" if path == "/sw.js" else "default-src 'none'"
+            return self._send(200, body, ctype, extra)
         if method == "GET" and (path.startswith("/prism/") or path.startswith("/client/")):
             return self.prism_public(path)
         if not path.startswith("/api/"):

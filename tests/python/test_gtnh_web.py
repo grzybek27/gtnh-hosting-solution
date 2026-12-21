@@ -8,7 +8,9 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
+import struct
 import tempfile
 import threading
 import time
@@ -583,7 +585,99 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(r.getheader("X-Frame-Options"), "DENY")
         self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
         self.assertIn("default-src 'self'", r.getheader("Content-Security-Policy") or "")
+        self.assertIn("manifest-src 'self'", r.getheader("Content-Security-Policy") or "")
+        self.assertIn("worker-src 'self'", r.getheader("Content-Security-Policy") or "")
         c.close()
+
+    def get_raw(self, path):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("GET", path)
+        r = c.getresponse()
+        body, hdr = r.read(), {k.lower(): v for k, v in r.getheaders()}
+        c.close()
+        return r.status, hdr, body
+
+    @staticmethod
+    def png_pixels(data):
+        """Prosty dekoder naszego PNG (RGBA, filtr 0 w każdym wierszu)."""
+        import zlib
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        w, h = struct.unpack(">II", data[16:24])
+        raw, pos, idat = b"", 8, b""
+        while pos < len(data):
+            n, t = struct.unpack(">I4s", data[pos:pos + 8])
+            if t == b"IDAT":
+                idat += data[pos + 8:pos + 8 + n]
+            pos += 12 + n
+        raw = zlib.decompress(idat)
+        rows = [raw[j * (w * 4 + 1) + 1:(j + 1) * (w * 4 + 1)] for j in range(h)]
+        return w, h, lambda x, y: tuple(rows[y][x * 4:x * 4 + 4])
+
+    def test_pwa_files_public_without_login(self):
+        """Manifest, ikony i sw.js są publiczne (strona logowania i instalacja), z właściwymi typami."""
+        types = {"/manifest.webmanifest": "application/manifest+json", "/sw.js": "text/javascript",
+                 "/icon.svg": "image/svg+xml", "/icon-192.png": "image/png", "/icon-512.png": "image/png",
+                 "/icon-maskable-512.png": "image/png", "/apple-touch-icon.png": "image/png"}
+        self.assertEqual(set(types), set(web.PWA_FILES))
+        for path, ct in types.items():
+            st, hdr, body = self.get_raw(path)
+            self.assertEqual(st, 200, path)
+            self.assertTrue(hdr["content-type"].startswith(ct), path)
+            self.assertEqual(hdr["x-content-type-options"], "nosniff")
+            self.assertTrue(body, path)
+        # sw.js i manifest zawsze świeże (aktualizacja panelu), ikony mogą leżeć w cache przeglądarki
+        self.assertEqual(self.get_raw("/sw.js")[1]["cache-control"], "no-cache")
+        self.assertIn("max-age", self.get_raw("/icon-192.png")[1]["cache-control"])
+        self.assertEqual(self.get_raw("/icon.svg")[1]["content-security-policy"], "default-src 'none'")
+
+    def test_pwa_manifest_standalone_with_icons(self):
+        st, hdr, body = self.get_raw("/manifest.webmanifest")
+        m = json.loads(body)
+        self.assertEqual((m["display"], m["start_url"], m["scope"]), ("standalone", "/", "/"))
+        self.assertTrue(m["name"] and m["short_name"] and m["theme_color"].startswith("#"))
+        sizes = {i["sizes"] for i in m["icons"]}
+        self.assertTrue({"192x192", "512x512"} <= sizes)
+        self.assertTrue(any(i.get("purpose") == "maskable" for i in m["icons"]))
+        for i in m["icons"]:
+            st, hdr, data = self.get_raw(i["src"])
+            self.assertEqual((st, hdr["content-type"]), (200, i["type"]), i["src"])
+            if i["type"] == "image/png":
+                w, h, px = self.png_pixels(data)
+                self.assertEqual(f"{w}x{h}", i["sizes"])
+                self.assertEqual(px(w // 2, h // 2)[:3], (0xff, 0xb3, 0x47))      # środek logo
+                corner = px(0, 0)
+                if i.get("purpose") == "maskable":
+                    self.assertEqual(corner, (0x0d, 0x0e, 0x11, 255))           # pełne tło pod maskę
+                else:
+                    self.assertEqual(corner[3], 0)                               # przezroczyste rogi
+        _, _, data = self.get_raw("/apple-touch-icon.png")
+        w, h, px = self.png_pixels(data)
+        self.assertEqual((w, px(0, 0)[3]), (180, 255))                           # iOS: bez przezroczystości
+
+    def test_service_worker_caches_shell_only(self):
+        _, hdr, body = self.get_raw("/sw.js")
+        sw = body.decode()
+        self.assertIn("default-src 'self'", hdr["content-security-policy"])
+        shell = json.loads(re.search(r"const SHELL = (\[.*?\]);", sw).group(1))
+        self.assertIn("/", shell)
+        self.assertFalse([p for p in shell if re.match(r"/(api|prism|client)(/|$)", p)])
+        skip = re.search(r"const SKIP = /(.*)/;", sw).group(1).replace("\\/", "/")
+        for p in ("/api/status", "/api/logfile", "/prism/abc/pack.toml", "/client/info", "/client"):
+            self.assertTrue(re.match(skip, p), p)
+        self.assertFalse(re.match(skip, "/apidocs"))
+        # SKIP sprawdzany przed czymkolwiek innym, a poza powłoką nie ma respondWith
+        fetch = sw[sw.index('addEventListener("fetch"'):]
+        self.assertLess(fetch.index("SKIP.test"), fetch.index("respondWith"))
+        self.assertIn("!SHELL.includes(u.pathname)) return", fetch)
+        self.assertIn('r.method !== "GET"', fetch)
+
+    def test_html_links_pwa(self):
+        html = read_text(web.HTML_FILE)
+        self.assertIn('<link rel="manifest" href="/manifest.webmanifest">', html)
+        self.assertIn('navigator.serviceWorker.register("/sw.js")', html)
+        self.assertIn("interactive-widget=resizes-content", html)
+        for i in ("/icon.svg", "/apple-touch-icon.png"):
+            self.assertIn(f'href="{i}"', html)
 
 
 # ------------------------------------------------------- instancja Prism ---

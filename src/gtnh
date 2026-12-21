@@ -142,13 +142,27 @@ fmt_secs() { local s=$1; if (( s >= 60 && s % 60 == 0 )); then echo "$((s/60)) m
 # /etc/gtnh/gtnh.conf, which root sources). Write a temp file in the same dir
 # and rename it over the target: rename replaces a symlink, not its target.
 safe_write() {  # <path> [mode] — content from stdin
-  local p=$1 mode=${2:-0660} d t
+  local p=$1 mode=${2:-0660} d t fd nc=0
   d=$(dirname "$p"); [[ -L $d ]] && die "$(_t 'Refusing to write through a symlinked directory: %s' "$d")"
   mkdir -p "$d"
-  t=$(mktemp "$d/.gtnh.XXXXXXXX") || die "$(_t 'Cannot write %s' "$p")"
-  cat > "$t"
-  chown -h "$GTNH_USER:$GTNH_USER" "$t" 2>/dev/null || true
-  chmod "$mode" "$t"; mv -fT "$t" "$p"
+  # The directory is group-writable, so the temp file is only ever used through
+  # the descriptor that created it: an unpredictable name opened with O_EXCL
+  # (noclobber), written, chmod-ed and chown-ed via /proc/self/fd. Swapping the
+  # name for a symlink afterwards cannot redirect any of that; the inode check
+  # stops it from being renamed into place.
+  t=$(mktemp -u "$d/.gtnh.XXXXXXXXXXXX")   # name only: created below with O_EXCL
+  [[ $- == *C* ]] && nc=1
+  set -C
+  { exec {fd}>"$t"; } 2>/dev/null || { (( nc )) || set +C; die "$(_t 'Cannot write %s' "$p")"; }
+  (( nc )) || set +C
+  cat >&"$fd"
+  chmod "$mode" "/proc/self/fd/$fd"
+  chown "$GTNH_USER:$GTNH_USER" "/proc/self/fd/$fd" 2>/dev/null || true
+  if [[ $(stat -c %i -- "$t" 2>/dev/null) != "$(stat -Lc %i "/proc/self/fd/$fd")" || -L $t ]]; then
+    exec {fd}>&-; die "$(_t 'Cannot write %s' "$p")"
+  fi
+  exec {fd}>&-
+  mv -fT "$t" "$p"   # rename(2): replaces the entry, never follows it
 }
 # Path must resolve inside a directory (no .., no symlink escaping it).
 in_tree() {  # <path> <dir>

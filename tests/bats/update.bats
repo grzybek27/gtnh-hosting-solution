@@ -274,3 +274,20 @@ au_setup() {
   grep -qP '\t2\.9\.2\t2\.9\.3\tfail\tauto$' "$STATE/update-history"
   grep -qP '\t2\.9\.3\t2\.9\.2\trollback\tauto$' "$STATE/update-history"
 }
+
+@test "backup prune keeps the rollback backup of the previous version" {
+  mkdir -p "$BACKUP_DIR"
+  state_set previous_version 2.9.2
+  BACKUP_KEEP_UPDATE=2
+  : > "$BACKUP_DIR/gtnh-20990101-000000-2.9.2-update.tar.zst"
+  : > "$BACKUP_DIR/gtnh-20990102-000000-2.9.3-update.tar.zst"
+  : > "$BACKUP_DIR/gtnh-20990103-000000-2.9.3-update.tar.zst"
+  : > "$BACKUP_DIR/gtnh-20990104-000000-2.9.3-update.tar.zst"
+  local i; for i in $(seq 10 23); do mkdir -p "$BACKUP_DIR/config-changes-209901${i}-000000-abcd"; done
+  backup_prune >/dev/null 2>&1
+  [ -f "$BACKUP_DIR/gtnh-20990101-000000-2.9.2-update.tar.zst" ]
+  [ ! -f "$BACKUP_DIR/gtnh-20990102-000000-2.9.3-update.tar.zst" ]
+  [ -f "$BACKUP_DIR/gtnh-20990104-000000-2.9.3-update.tar.zst" ]
+  [ "$(find "$BACKUP_DIR" -maxdepth 1 -name 'config-changes-*' | wc -l)" -eq 10 ]
+  [ -d "$BACKUP_DIR/config-changes-20990123-000000-abcd" ]
+}

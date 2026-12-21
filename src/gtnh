@@ -886,12 +886,22 @@ backup_create() {
   fi
 }
 backup_prune() {
-  local tag keep
+  local tag keep prev keepb=""
+  # rollback needs the newest pre-update backup of the previous version: never
+  # prune it, even when same-version reinstalls made newer update backups
+  prev=$(state_get previous_version 2>/dev/null || true)
+  [[ -n $prev ]] && keepb=$(find "$BACKUP_DIR" -maxdepth 1 -name "gtnh-*-$prev-update.tar.zst" -printf '%f\n' | sort -r | head -n1)
   for tag in auto update; do
     [[ $tag == auto ]] && keep=$BACKUP_KEEP || keep=$BACKUP_KEEP_UPDATE
     find "$BACKUP_DIR" -maxdepth 1 -name "gtnh-*-$tag.tar.zst" -printf '%f\n' | sort -r \
-      | tail -n +$((keep + 1)) | while IFS= read -r b; do rm -f "$BACKUP_DIR/$b"; info "$(_t 'Removed old backup %s' "$b")"; done
+      | tail -n +$((keep + 1)) | while IFS= read -r b; do
+          [[ $b == "$keepb" ]] && continue
+          rm -f "$BACKUP_DIR/$b"; info "$(_t 'Removed old backup %s' "$b")"
+        done
   done
+  # safety copies of changed configs: keep the newest 10
+  find "$BACKUP_DIR" -maxdepth 1 -type d -name 'config-changes-*' -printf '%f\n' 2>/dev/null | sort -r \
+    | tail -n +11 | while IFS= read -r b; do rm -rf -- "${BACKUP_DIR:?}/$b"; done
 }
 backup_list() { find "$BACKUP_DIR" -maxdepth 1 -name 'gtnh-*.tar.zst' -printf '%f\n' 2>/dev/null | sort -r; }
 backup_restore() {

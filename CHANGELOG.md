@@ -7,7 +7,11 @@ All notable changes to this project are listed here. Versions follow [semantic v
 ### Added
 - GTNH beta channel: `gtnh update beta`, or `PACK_CHANNEL=beta` to follow betas and release candidates of the next version; explicit pre-release versions are found under `ServerPacks/betas/`.
 - Nightly automatic GTNH update (`gtnh schedule update`), opt-in: same version line only, rolls back to the pre-update backup if the new version does not start.
-- Panel: release channel setting (Configuration → Server → GTNH updates); client packs for betas and RCs.
+- Panel: release channel setting (Updates page); client packs for betas and RCs.
+- `gtnh update --reinstall [VERSION]`: install a version again or retry past a blocked nightly update (never a downgrade).
+- Panel **Updates** page: GTNH version and channel, update now, force (reinstall), roll back, update history, nightly update, client pack auto-build, gtnh and Java updates.
+- Client pack rebuilds itself in the background after a GTNH version change (switchable); links use the public HTTPS address seen through a trusted reverse proxy.
+- Update history in `state/update-history` (updates, failed nightly attempts, rollbacks; manual or automatic).
 - `gtnh profile [SECONDS] [--local] | health | cancel`: lag profile and health report with spark (GTNH 2.9.3+).
 
 ### Security
@@ -19,6 +23,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Support bundles also redact `pwd` keys and Discord webhook URLs.
 
 ### Fixed
+- Client pack stayed on the old GTNH version after an update until rebuilt by hand, and the public download returned 404 after a panel update (#3).
 - `gtnh java use N` no longer saves a Java version that failed to install; `gtnh prop get` of a missing key exits with an error.
 - Panel: shows a crashed server that systemd is restarting; a job cut off by a panel restart is reported as interrupted instead of vanishing; API errors follow the panel language; the public client-pack download no longer carries the private token; one Cache-Control header.
 - Installer: the summary no longer says the server is starting when the EULA was declined; `pct exec` hints use the full path; a warning when there is no terminal to ask about the EULA; `bash -c "$(curl …)"` never picks up local files from the current directory.

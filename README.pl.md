@@ -158,7 +158,9 @@ Dostęp:
 - link z tokenem działa bez logowania i można go unieważnić;
 - opcjonalny przełącznik dodaje przycisk **Pobierz** na stronie logowania, więc paczkę pobierze każdy, kto otworzy panel.
 
-W *Adres panelu dla graczy* wpisz publiczny adres, którego używają gracze (np. `https://mc.example.pl`). Trafia on do ich instancji.
+W *Publiczny adres panelu* wpisz adres, którego używają gracze (np. `https://mc.example.pl`). Trafia do wszystkich linków i do ich instancji. Jeśli zostawisz go pustym, panel użyje adresu, pod którym go otworzyłeś; za zaufanym reverse proxy (`WEB_TRUST_PROXY=yes`) to adres `https://` z proxy, nigdy IP kontenera. Adres serwera w instancji to sama domena bez portu, gdy adres jest HTTPS albo gra działa na porcie 25565, więc rekord SRV w DNS może wskazać graczom właściwy port.
+
+**Przebudowa automatyczna:** po aktualizacji GTNH (ręcznej albo nocnej) panel sam przebudowuje paczkę klienta w tle, więc gracze przy następnym starcie dostają pasującego klienta. Wyłączysz to na stronie **Aktualizacje**. Zmiany modów i configów klienta dalej czekają na *Zbuduj teraz*, żeby paczka nie budowała się po każdym wgranym pliku. Nieudana automatyczna budowa nie jest ponawiana aż do kolejnej wersji albo ręcznej budowy.
 
 Zanim włączysz publiczne pobieranie, sprawdź licencje dodanych modów: część autorów nie pozwala na ich rozpowszechnianie.
 
@@ -174,6 +176,7 @@ Zanim włączysz publiczne pobieranie, sprawdź licencje dodanych modów: częś
 gtnh check          # czy jest nowa wersja GTNH / Javy / gtnh
 gtnh update --dry-run   # plan aktualizacji: co się zmieni i co wymaga uwagi (nic nie zmienia)
 gtnh update         # najnowsza stabilna (albo: gtnh update 2.9.3 | URL | plik.zip)
+gtnh update --reinstall   # wgraj ponownie bieżącą wersję (np. po zablokowanej nocnej aktualizacji)
 gtnh rollback       # powrót do poprzedniej wersji wraz ze światem sprzed aktualizacji
 gtnh java update    # aktualizacja Javy (poprawki bezpieczeństwa)
 gtnh self-update    # aktualizacja samego narzędzia
@@ -206,6 +209,8 @@ gtnh self-update    # aktualizacja samego narzędzia
 Gracze dostają zwykłe ostrzeżenia o restarcie. Najpierw powstaje backup aktualizacji. Potem serwer musi zgłosić gotowość w czasie `START_TIMEOUT`. Jeśli tego nie zrobi, aktualizacja jest wycofywana z tego backupu, a serwer startuje na starej wersji. Tej wersji nie próbuje ponownie, dopóki nie zaktualizujesz ręcznie. Błąd pobierania jest po prostu ponawiany następnej nocy. Wyniki: `journalctl -u gtnh-update`. Zaplanowane backupy i restarty czekają na trwającą aktualizację.
 
 **Downgrade jest zablokowany**, gdy istnieje świat: świat zapisany przez nowszą paczkę zwykle nie wczyta się w starszej (mapy ID bloków i przedmiotów), a FML potrafi uznać go za „utterly corrupted”. Użyj `gtnh rollback`, który przywraca świat sprzed aktualizacji. Blokadę omija `--force`, ale panel WWW nigdy go nie przekaże.
+
+**Ponowna instalacja i historia:** `gtnh update --reinstall [WERSJA]` wgrywa wersję ponownie, nawet jeśli jest już zainstalowana, i zdejmuje blokadę po nieudanej nocnej próbie. Nigdy nie pozwala na downgrade. Każda aktualizacja, nieudana nocna próba i cofnięcie trafia do `/opt/gtnh/state/update-history`: czas, wersje, wynik i czy ręcznie, czy automatycznie. Panel pokazuje tę historię na stronie **Aktualizacje**.
 
 ### Próba aktualizacji na klonie
 

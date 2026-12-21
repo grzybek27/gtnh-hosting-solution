@@ -156,7 +156,9 @@ Access:
 - a token link works without login and can be revoked;
 - an optional switch adds a **Download** button to the login page, so anyone who can open the panel can download the pack.
 
-Set *Panel address for players* to the public URL players use (for example `https://mc.example.com`). It is written into their instance.
+Set *Public panel address* to the URL players use (for example `https://mc.example.com`). It goes into every link and into their instance. If you leave it empty, the panel uses the address you opened it with; behind a trusted reverse proxy (`WEB_TRUST_PROXY=yes`) that is the proxy's `https://` address, never the container IP. The server address in the instance is the bare domain without a port when the address is HTTPS or the game uses port 25565, so a DNS SRV record can point players to the right port.
+
+**Rebuilt automatically:** after a GTNH update (manual or nightly), the panel rebuilds the client pack in the background, so players get the matching client on their next launch. You can turn this off on the **Updates** page. Changes to client mods and configs still wait for *Build now*, so the pack is not rebuilt after every upload. A failed automatic build is not retried until the next version or a manual build.
 
 Before you turn on public download, check the licences of the mods you add: some authors do not allow redistribution.
 
@@ -172,6 +174,7 @@ Before you turn on public download, check the licences of the mods you add: some
 gtnh check          # is a newer version of GTNH / Java / gtnh available
 gtnh update --dry-run   # update plan: what will change and what needs attention (changes nothing)
 gtnh update         # latest stable (or: gtnh update 2.9.3 | URL | file.zip)
+gtnh update --reinstall   # install the current version again (e.g. after a blocked nightly update)
 gtnh rollback       # go back to the previous version, including the pre-update world
 gtnh java update    # update Java (security fixes)
 gtnh self-update    # update the tool itself
@@ -204,6 +207,8 @@ gtnh self-update    # update the tool itself
 Players get the usual restart warnings. The update backup is made first. Then the server must report ready within `START_TIMEOUT`. If it does not, the update is rolled back to that backup and the server is started on the old version. That version is not tried again until you update by hand. A download error is simply retried the next night. Results: `journalctl -u gtnh-update`. Scheduled backups and restarts wait for a running update.
 
 **Downgrades are blocked** when a world exists: a world saved by a newer pack usually cannot be loaded by an older one (block/item ID maps), and FML may declare it "utterly corrupted". Use `gtnh rollback`, which restores the world from before the update. `--force` overrides the block; the web panel can never pass it.
+
+**Reinstall and history:** `gtnh update --reinstall [VERSION]` installs a version again even if it is already installed, and also clears the block left by a failed nightly attempt. It never allows a downgrade. Every update, failed nightly attempt and rollback is recorded in `/opt/gtnh/state/update-history`, with the time, the versions, the result and whether it was manual or automatic. The panel shows this history on the **Updates** page.
 
 ### Trial update on a clone
 

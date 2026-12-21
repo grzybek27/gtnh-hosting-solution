@@ -1232,6 +1232,10 @@ def prism_defaults(host=""):
 
 
 def prism_effective(s, host=""):
+    # Znany publiczny adres https (seen.json) wygrywa z adresem z LAN-u: budowa kliknięta spod IP
+    # nie może wpisać graczom gołego IP (serwer ani mody), skoro jest domena.
+    if not s["base_url"] and not host.startswith("https://"):
+        host = prism_seen() or host
     dfl, e = prism_defaults(s["base_url"] or host), dict(s)
     for k in ("name", "server_name", "server_addr", "base_url"):
         e[k] = e[k] or dfl[k]

@@ -772,6 +772,20 @@ class PrismTests(unittest.TestCase):
         web.write_atomic(web.prism_path("out", "build.json"), json.dumps(m))
         self.assertEqual(self._auto(), ("format", f"{self.VER}|format"))
 
+    def test_server_addr_never_bare_ip_when_https_known(self):
+        s = web.prism_settings()
+        s["base_url"] = s["server_addr"] = ""
+        e = web.prism_effective(s, "https://panel.example.pl")
+        self.assertEqual((e["server_addr"], e["base_url"]), ("panel.example.pl", "https://panel.example.pl"))
+        web.prism_seen_save("https://panel.example.pl")
+        try:
+            e = web.prism_effective(s, "10.0.0.5:8080")        # budowa kliknięta spod IP z LAN-u
+            self.assertEqual((e["server_addr"], e["base_url"]), ("panel.example.pl", "https://panel.example.pl"))
+            s2 = dict(s, server_addr="mc.example.pl")          # ręczne ustawienie zawsze wygrywa
+            self.assertEqual(web.prism_effective(s2, "10.0.0.5:8080")["server_addr"], "mc.example.pl")
+        finally:
+            os.remove(web.prism_path("seen.json"))
+
     def test_auto_build_runs_and_records(self):
         web.JOB.ended = 0
         self._set_version(self.VER)

@@ -15,6 +15,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - `gtnh profile [SECONDS] [--local] | health | cancel`: lag profile and health report with spark (GTNH 2.9.3+).
 
 ### Security
+- Files root writes into the group-writable trees are written only through the descriptor that created them: swapping the temp file for a symlink can no longer redirect a root write.
 - Root never follows symlinks or runs code from the group-writable trees (`overlay/`, `server/`, `state/`); files there are written atomically through private temp files.
 - Post-build hooks moved to `/etc/gtnh/hooks/post-build.d` (root-owned); `overlay/hooks/post-build.d` is ignored with a warning.
 - Backup restore validates the version metadata and never restores file ownership from the archive; `--overlay` checks the backup before stopping the server.

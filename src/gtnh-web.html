@@ -127,6 +127,10 @@ main{overflow-y:auto;height:100%;display:flex;flex-direction:column}
 .chart svg{display:block;width:100%;height:150px;overflow:visible}
 .chart .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12px;padding:5px 9px;border-radius:7px;white-space:nowrap;transform:translate(-50%,-110%);display:none}
 .chart .now{font:600 22px var(--head)}
+.chartleg{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:12.5px;color:var(--dim)}
+.chartleg span{display:inline-flex;align-items:center;gap:6px}
+.chartleg i{display:inline-block;width:3px;height:12px;border-radius:2px}
+.chartleg i.gap{width:14px;height:10px;border-radius:2px;background:var(--line)}
 .empty{color:var(--faint);font-size:14px;padding:24px;text-align:center;border:1px dashed var(--line);border-radius:10px}
 dl.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 16px;margin:0;font-size:14px}
 dl.kv dt{color:var(--dim)}
@@ -343,8 +347,9 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
       </div>
       <div class="split">
         <div class="card">
-          <header><h2>Wydajność</h2><div class="tabs" id="rangeTabs" style="border:0"><button data-r="900">15 min</button><button data-r="3600" class="on">1 h</button></div></header>
+          <header><h2>Wydajność</h2><div class="tabs" id="rangeTabs" style="border:0"><button data-r="900">15 min</button><button data-r="3600" class="on">1 h</button><button data-r="86400">24 h</button><button data-r="604800">7 dni</button></div></header>
           <div class="charts" id="charts"></div>
+          <div class="chartleg" id="chartLeg" hidden></div>
         </div>
         <div class="grid" style="align-content:start">
           <div class="card"><header><h2>Wymiary</h2><span class="faint" style="font-size:13px">od najwolniejszego</span></header><div class="dims" id="dims"></div></div>
@@ -479,6 +484,13 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
 {
 /* ================= i18n ================= */
 const EN = {
+  "7 dni": "7 days",
+  "start serwera": "server start",
+  "zatrzymanie": "stop",
+  "awaria": "crash",
+  "aktualizacja": "update",
+  "serwer nie działał": "server not running",
+  "historia dopiero się zbiera": "history is still being collected",
   "Ufać proxy {0}?": "Trust proxy {0}?",
   "Panel będzie wierzył nagłówkom X-Forwarded-For i X-Forwarded-Proto od adresu {0}: przyjmie z nich IP klienta i https. Zrób to tylko, jeśli {0} to Twój reverse proxy (np. Nginx Proxy Manager), a nie komputer w sieci, z którego ktoś mógłby podrobić te nagłówki.": "The panel will believe the X-Forwarded-For and X-Forwarded-Proto headers from {0}: it takes the client IP and https from them. Only do this if {0} is your reverse proxy (e.g. Nginx Proxy Manager), not a machine on your network that someone could use to forge those headers.",
   "<b>Panel stoi za reverse proxy, ale mu nie ufa.</b> Linki paczki, audyt i blokada logowania widzą adres proxy {0} zamiast prawdziwych IP.": "<b>The panel is behind a reverse proxy but does not trust it.</b> Pack links, the audit log and the login lockout see the proxy address {0} instead of real IPs.",
@@ -1040,7 +1052,7 @@ document.addEventListener("click", async e => {
 $("#addrBtn").onclick = () => navigator.clipboard?.writeText(S?.address || "").then(() => toast(T("Skopiowano adres")));
 
 /* ================= charts ================= */
-let range = 3600, mTimer = null, hist = [];
+let range = 3600, mTimer = null, hist = [], HRES = 5, HEV = [];
 $("#rangeTabs").onclick = e => { const b = e.target.closest("[data-r]"); if (!b) return; range = +b.dataset.r; $$("#rangeTabs button").forEach(x => x.classList.toggle("on", x === b)); loadMetrics(); };
 const CHARTS = [
   {k: "tps", t: "TPS", fmt: v => v.toFixed(1), min: 0, max: 20, ref: 20},
@@ -1049,43 +1061,69 @@ const CHARTS = [
   {k: "rss", t: "Pamięć procesu", fmt: v => (v / 1024).toFixed(1) + " GB", min: 0, max: null},
   {k: "players", t: "Gracze", fmt: v => String(Math.round(v)), min: 0, max: null, step: true},
 ];
+// Zdarzenia na wykresach: kolor linii i opis (start/stop/awaria serwera, aktualizacja GTNH)
+const EV = {start: ["var(--ok)", "start serwera"], stop: ["var(--faint)", "zatrzymanie"], crash: ["var(--bad)", "awaria"], update: ["var(--ink)", "aktualizacja"]};
 $("#charts").innerHTML = CHARTS.map(c => `<div class="chart" id="ch-${c.k}"><div class="row" style="justify-content:space-between"><h3 data-dyn>${c.t}</h3><span class="now" data-now></span></div><svg></svg><div class="tip"></div></div>`).join("");
 async function loadMetrics() {
   clearTimeout(mTimer);
   if (page !== "overview") return;
   CHARTS.forEach(c => $(`#ch-${c.k} h3`).textContent = T(c.t));
-  try { hist = await api("/api/metrics?range=" + range); drawAll(); } catch (e) {}
-  mTimer = setTimeout(loadMetrics, 10000);
+  try { const r = await api("/api/metrics?range=" + range); hist = r.points || []; HRES = r.res || 5; HEV = r.events || []; drawAll(); } catch (e) {}
+  mTimer = setTimeout(loadMetrics, range > 3600 ? 60000 : 10000);
 }
-function drawAll() { CHARTS.forEach(drawChart); }
+const tick = t => range > 86400 ? new Date(t * 1000).toLocaleDateString(LOC(), {weekday: "short", day: "numeric"}) : clock(t);
+const evText = e => e.ev === "update" ? `${T("aktualizacja")} ${e.from || "?"} → ${e.to || "?"}${e.result && e.result !== "ok" ? ` (${T(e.result === "rollback" ? "wycofana" : "błąd")})` : ""}` : T(EV[e.ev][1]);
+function drawAll() {
+  CHARTS.forEach(drawChart);
+  const kinds = [...new Set(HEV.map(e => e.ev))].filter(k => EV[k]);
+  const gaps = $$("#charts .gaprect").length > 0;
+  $("#chartLeg").hidden = !kinds.length && !gaps;
+  $("#chartLeg").innerHTML = kinds.map(k => `<span><i style="background:${EV[k][0]}"></i>${esc(T(EV[k][1]))}</span>`).join("") + (gaps ? `<span><i class="gap"></i>${esc(T("serwer nie działał"))}</span>` : "");
+}
 function drawChart(c) {
   const box = $("#ch-" + c.k), svg = box.querySelector("svg"), W = svg.clientWidth || 300, H = 150, L = 38, R = 8, Tp = 10, Bt = 22;
   const pts = hist.filter(h => h[c.k] != null);
   const last = pts[pts.length - 1];
   box.querySelector("[data-now]").textContent = last ? c.fmt(last[c.k]) : "—";
-  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--faint)" font-size="13">${esc(T(c.k === "tps" || c.k === "mspt" ? "brak pomiarów (RCON)" : "brak danych"))}</text>`; return; }
-  const now = Date.now() / 1000, t0 = now - range;
-  let max = c.max ?? (Math.max(...pts.map(p => p[c.k])) * 1.15 || 1);
-  if (c.k === "mspt") max = Math.max(60, ...pts.map(p => p.mspt * 1.1));
+  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--faint)" font-size="13">${esc(T(c.k === "tps" || c.k === "mspt" ? "brak pomiarów (RCON)" : range > 3600 ? "historia dopiero się zbiera" : "brak danych"))}</text>`; return; }
+  const now = Date.now() / 1000, t0 = now - range, band = pts.some(p => p.hi && p.hi[c.k] != null);
+  const top = p => band && p.hi && p.hi[c.k] != null ? p.hi[c.k] : p[c.k];
+  let max = c.max ?? (Math.max(...pts.map(top)) * 1.15 || 1);
+  if (c.k === "mspt") max = Math.max(60, ...pts.map(p => top(p) * 1.1));
   if (c.k === "cpu") max = Math.max(100, max);
   if (c.k === "players") max = Math.max(4, Math.ceil(max));
-  const x = t => L + (t - t0) / range * (W - L - R), y = v => Tp + (1 - (v - c.min) / (max - c.min)) * (H - Tp - Bt);
-  let d = "", area = "", prev = null, seg = [];
+  const x = t => L + (Math.max(t, t0) - t0) / range * (W - L - R), y = v => Tp + (1 - (Math.min(v, max) - c.min) / (max - c.min)) * (H - Tp - Bt);
+  // przerwa = brak pomiarów dłużej niż 3 kroki (serwer albo panel nie działał)
+  const gapT = Math.max(60, HRES * 3);
+  let d = "", area = "", bandP = "", prev = null, seg = [], gapR = "";
   const segs = [];
-  for (const p of pts) { if (p.t < t0) continue; if (prev && p.t - prev.t > 60) { segs.push(seg); seg = []; } seg.push(p); prev = p; }
+  for (const p of pts) {
+    if (p.t < t0 - HRES) continue;
+    if (prev && p.t - prev.t > gapT) { segs.push(seg); seg = []; gapR += `<rect class="gaprect" x="${x(prev.t + HRES / 2).toFixed(1)}" y="${Tp}" width="${Math.max(1, x(p.t - HRES / 2) - x(prev.t + HRES / 2)).toFixed(1)}" height="${H - Tp - Bt}" fill="var(--line)" opacity=".45"/>`; }
+    seg.push(p); prev = p;
+  }
   if (seg.length) segs.push(seg);
-  for (const s of segs) {
+  if (prev && S && S.state !== "active" && now - prev.t > gapT) gapR += `<rect class="gaprect" x="${x(prev.t + HRES / 2).toFixed(1)}" y="${Tp}" width="${Math.max(1, x(now) - x(prev.t + HRES / 2)).toFixed(1)}" height="${H - Tp - Bt}" fill="var(--line)" opacity=".45"/>`;
+  for (const sg of segs) {
     let line = "";
-    s.forEach((p, i) => { const X = x(p.t).toFixed(1), Y = y(p[c.k]).toFixed(1); line += !i ? `M${X},${Y}` : c.step ? `H${X}V${Y}` : `L${X},${Y}`; });
-    d += line; area += `${line}L${x(s[s.length - 1].t).toFixed(1)},${H - Bt}L${x(s[0].t).toFixed(1)},${H - Bt}Z`;
+    sg.forEach((p, i) => { const X = x(p.t).toFixed(1), Y = y(p[c.k]).toFixed(1); line += !i ? `M${X},${Y}` : c.step && !band ? `H${X}V${Y}` : `L${X},${Y}`; });
+    d += line; area += `${line}L${x(sg[sg.length - 1].t).toFixed(1)},${H - Bt}L${x(sg[0].t).toFixed(1)},${H - Bt}Z`;
+    if (band) {
+      const hi = sg.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.hi?.[c.k] ?? p[c.k]).toFixed(1)}`).join("");
+      const lo = sg.slice().reverse().map(p => `L${x(p.t).toFixed(1)},${y(p.lo?.[c.k] ?? p[c.k]).toFixed(1)}`).join("");
+      bandP += hi + lo + "Z";
+    }
   }
   const ticks = [c.min, (c.min + max) / 2, max];
   const grid = ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" fill="var(--faint)" font-size="11">${c.k === "rss" ? (v / 1024).toFixed(v >= 10240 ? 0 : 1) : Math.round(v)}</text>`).join("");
-  const xl = [t0, t0 + range / 2, now].map((t, i) => `<text x="${x(t)}" y="${H - 5}" text-anchor="${["start", "middle", "end"][i]}" fill="var(--faint)" font-size="11">${clock(t)}</text>`).join("");
+  const xl = [t0, t0 + range / 2, now].map((t, i) => `<text x="${x(t)}" y="${H - 5}" text-anchor="${["start", "middle", "end"][i]}" fill="var(--faint)" font-size="11">${esc(tick(t))}</text>`).join("");
   const ref = c.ref != null && c.ref <= max ? `<line x1="${L}" x2="${W - R}" y1="${y(c.ref)}" y2="${y(c.ref)}" stroke="var(--${c.k === "mspt" ? "bad" : "ok"})" stroke-dasharray="4 4" stroke-width="1" opacity=".7"/>` : "";
+  const evs = HEV.filter(e => e.t >= t0 && EV[e.ev]);
+  const marks = evs.map(e => `<line x1="${x(e.t).toFixed(1)}" x2="${x(e.t).toFixed(1)}" y1="${Tp}" y2="${H - Bt}" stroke="${EV[e.ev][0]}" stroke-width="2" stroke-dasharray="${e.ev === "update" ? "" : "3 3"}" opacity=".9"/>`).join("");
   const gid = "g" + c.k;
-  svg.innerHTML = `<defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".28"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs>${grid}${xl}${ref}<path d="${area}" fill="url(#${gid})"/><path d="${d}" fill="none" stroke="var(--acc)" stroke-width="2" stroke-linejoin="round"/><line class="cx" y1="${Tp}" y2="${H - Bt}" stroke="var(--dim)" stroke-width="1" visibility="hidden"/><circle class="cd" r="4" fill="var(--acc)" stroke="var(--card)" stroke-width="2" visibility="hidden"/><rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/>`;
+  svg.innerHTML = `<defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".28"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs>${grid}${gapR}${xl}${ref}${band ? `<path d="${bandP}" fill="var(--acc)" opacity=".16"/>` : `<path d="${area}" fill="url(#${gid})"/>`}<path d="${d}" fill="none" stroke="var(--acc)" stroke-width="2" stroke-linejoin="round"/>${marks}<line class="cx" y1="${Tp}" y2="${H - Bt}" stroke="var(--dim)" stroke-width="1" visibility="hidden"/><circle class="cd" r="4" fill="var(--acc)" stroke="var(--card)" stroke-width="2" visibility="hidden"/><rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/>`;
   const tip = box.querySelector(".tip"), cx = svg.querySelector(".cx"), cd = svg.querySelector(".cd");
+  const stamp = t => range > 86400 ? when(t) : clock(t);
   svg.onpointermove = e => {
     const r = svg.getBoundingClientRect(), t = t0 + (e.clientX - r.left - L) / (W - L - R) * range;
     let best = null; for (const p of pts) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
@@ -1094,7 +1132,9 @@ function drawChart(c) {
     cx.setAttribute("x1", X); cx.setAttribute("x2", X); cx.setAttribute("visibility", "visible");
     cd.setAttribute("cx", X); cd.setAttribute("cy", Y); cd.setAttribute("visibility", "visible");
     tip.style.display = "block"; tip.style.left = X + "px"; tip.style.top = (Y + 30) + "px";
-    tip.textContent = `${clock(best.t)} · ${c.fmt(best[c.k])}`;
+    const near = evs.filter(ev => Math.abs(x(ev.t) - (e.clientX - r.left)) < 6).map(evText);
+    const lohi = best.lo && best.lo[c.k] != null ? ` (${c.fmt(best.lo[c.k])}–${c.fmt(best.hi[c.k])})` : "";
+    tip.textContent = `${stamp(best.t)} · ${c.fmt(best[c.k])}${lohi}${near.length ? " · " + near.join(", ") : ""}`;
   };
   svg.onpointerleave = () => { tip.style.display = "none"; cx.setAttribute("visibility", "hidden"); cd.setAttribute("visibility", "hidden"); };
 }

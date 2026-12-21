@@ -656,11 +656,227 @@ def parse_tps(text):
 
 
 # ------------------------------------------------------------ metrics loop ---
+
+HIST_KEYS = ("tps", "mspt", "cpu", "rss", "players")
+HIST_ROUND = {"tps": 2, "mspt": 2, "cpu": 1, "rss": 0, "players": 2}
+HIST_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _bucket(t, n, acc):
+    """acc: {klucz: [suma, liczba, min, max]} → wpis historii {"t", "n", klucz: [śr, min, max] | None}."""
+    b = {"t": t, "n": n}
+    for k in HIST_KEYS:
+        s, c, lo, hi = acc.get(k, (0, 0, None, None))
+        r = HIST_ROUND[k]
+        b[k] = [round(s / c, r), round(lo, r), round(hi, r)] if c else None
+    return b
+
+
+def _merge(dq, b):
+    """Dopisuje kubełek; ten sam początek co ostatni (restart panelu w trakcie kubełka) → scalenie."""
+    last = dq[-1] if dq else None
+    if not last or last["t"] != b["t"]:
+        dq.append(b)
+        return
+    n1, n2 = last.get("n") or 1, b.get("n") or 1
+    for k in HIST_KEYS:
+        x, y = last.get(k), b.get(k)
+        if x and y:
+            r = HIST_ROUND[k]
+            last[k] = [round((x[0] * n1 + y[0] * n2) / (n1 + n2), r), min(x[1], y[1]), max(x[2], y[2])]
+        elif y:
+            last[k] = y
+    last["n"] = n1 + n2
+
+
+class MetricsHistory:
+    """Trwała historia wykresów: kubełki 1 min (24 h) i 10 min (7 dni) plus zdarzenia serwera
+    (start/stop/awaria). Jeden plik JSON zapisywany atomowo przez osobny wątek co minutę;
+    przerwa w danych = serwer nie działał (albo panel nie działał)."""
+    RES1, KEEP1 = 60, 24 * 60
+    RES10, KEEP10 = 600, 7 * 24 * 6
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.m1 = collections.deque(maxlen=self.KEEP1)
+        self.m10 = collections.deque(maxlen=self.KEEP10)
+        self.events = collections.deque(maxlen=500)
+        self.cur1 = self.cur10 = None     # [start, n, acc]
+        self.dirty = False
+
+    # --- odczyt / zapis
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+            if not isinstance(d, dict) or d.get("v") != 1:
+                raise ValueError("format")
+            ok = lambda b: isinstance(b, dict) and isinstance(b.get("t"), int) and all(
+                b.get(k) is None or (isinstance(b[k], list) and len(b[k]) == 3) for k in HIST_KEYS)
+            m1 = [b for b in d.get("m1") or [] if ok(b)]
+            m10 = [b for b in d.get("m10") or [] if ok(b)]
+            ev = [e for e in d.get("events") or [] if isinstance(e, dict) and isinstance(e.get("t"), int)
+                  and e.get("ev") in ("start", "stop", "crash")]
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print(f"gtnh-web: historia wykresów nieczytelna ({e}), zaczynam od nowa", flush=True)
+            try:
+                os.replace(self.path, self.path + ".corrupt")
+            except OSError:
+                pass
+            return
+        with self.lock:
+            self.m1.extend(sorted(m1, key=lambda b: b["t"]))
+            self.m10.extend(sorted(m10, key=lambda b: b["t"]))
+            self.events.extend(sorted(ev, key=lambda e: e["t"]))
+
+    def dump(self):
+        with self.lock:
+            if not self.dirty:
+                return None
+            self.dirty = False
+            d = {"v": 1, "m1": list(self.m1), "m10": list(self.m10), "events": list(self.events)}
+        data = json.dumps(d, separators=(",", ":"))
+        while len(data) > HIST_MAX_BYTES and (d["m1"] or d["m10"]):   # limit miejsca: najstarsze idą pierwsze
+            for k in ("m10", "m1"):
+                del d[k][:max(1, len(d[k]) // 10)]
+            data = json.dumps(d, separators=(",", ":"))
+        return data
+
+    def save(self):
+        data = self.dump()
+        if data is None:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            write_atomic(self.path, data)
+        except OSError as e:
+            with self.lock:
+                self.dirty = True
+            print(f"gtnh-web: nie zapisano historii wykresów: {e}", flush=True)
+
+    def loop(self):
+        while True:
+            time.sleep(60)
+            self.save()
+
+    # --- zbieranie
+    @staticmethod
+    def _acc(acc, k, v):
+        if v is None:
+            return
+        a = acc.setdefault(k, [0.0, 0, v, v])
+        a[0] += v
+        a[1] += 1
+        a[2] = min(a[2], v)
+        a[3] = max(a[3], v)
+
+    def add(self, p):
+        """Pomiar z działającego serwera (co 5 s)."""
+        t = int(p["t"])
+        with self.lock:
+            s1 = t - t % self.RES1
+            if self.cur1 and self.cur1[0] != s1:
+                self._close1()
+            if not self.cur1:
+                self.cur1 = [s1, 0, {}]
+            self.cur1[1] += 1
+            for k in HIST_KEYS:
+                self._acc(self.cur1[2], k, p.get(k))
+
+    def _close1(self):
+        s1, n, acc = self.cur1
+        self.cur1 = None
+        b = _bucket(s1, n, acc)
+        _merge(self.m1, b)
+        self.dirty = True
+        s10 = s1 - s1 % self.RES10
+        if self.cur10 and self.cur10[0] != s10:
+            self._close10()
+        if not self.cur10:
+            self.cur10 = [s10, 0, {}]
+        self.cur10[1] += n
+        for k in HIST_KEYS:          # z kubełków minutowych: średnia ze średnich, min z min, max z max
+            if b[k]:
+                a = self.cur10[2].setdefault(k, [0.0, 0, b[k][1], b[k][2]])
+                a[0] += b[k][0]
+                a[1] += 1
+                a[2] = min(a[2], b[k][1])
+                a[3] = max(a[3], b[k][2])
+
+    def _close10(self):
+        s10, n, acc = self.cur10
+        self.cur10 = None
+        _merge(self.m10, _bucket(s10, n, acc))
+        self.dirty = True
+
+    def flush_open(self, now=None):
+        """Zamyka kubełki, których czas minął (serwer stanął, więc nie przyjdzie następny pomiar)."""
+        now = int(now or time.time())
+        with self.lock:
+            if self.cur1 and now >= self.cur1[0] + self.RES1:
+                self._close1()
+            if self.cur10 and now >= self.cur10[0] + self.RES10:
+                self._close10()
+
+    def event(self, ev, t=None):
+        with self.lock:
+            self.events.append({"t": int(t or time.time()), "ev": ev})
+            self.dirty = True
+
+    def series(self, rng, now=None):
+        """(rozdzielczość, punkty) dla zakresu > 1 h. Punkt: t = środek kubełka, klucz = średnia,
+        lo/hi = minimum/maksimum."""
+        now = now or time.time()
+        res, src = (self.RES1, self.m1) if rng <= 86400 else (self.RES10, self.m10)
+        since = now - rng
+        with self.lock:
+            rows = [b for b in src if b["t"] + res > since]
+        pts = []
+        for b in rows:
+            p = {"t": b["t"] + res // 2, "lo": {}, "hi": {}}
+            for k in HIST_KEYS:
+                v = b.get(k)
+                p[k] = v[0] if v else None
+                if v:
+                    p["lo"][k], p["hi"][k] = v[1], v[2]
+            pts.append(p)
+        return res, pts
+
+    def events_since(self, since):
+        with self.lock:
+            return [dict(e) for e in self.events if e["t"] >= since]
+
+
+def metrics_history_path():
+    """state/metrics (katalog panelu, zakłada go gtnh), a do tego czasu /etc/gtnh/web/metrics."""
+    env = os.environ.get("GTNH_WEB_METRICS")
+    if env:
+        return env
+    main = os.path.join(CONF["STATE"], "metrics")
+    fb = os.path.join(os.path.dirname(USERS_FILE), "metrics")
+    if os.path.isdir(main) and os.access(main, os.W_OK):
+        old = os.path.join(fb, "history.json")
+        new = os.path.join(main, "history.json")
+        if os.path.exists(old) and not os.path.exists(new):
+            try:
+                shutil.move(old, new)      # przeniesienie po tym, jak gtnh założy state/metrics
+            except OSError:
+                pass
+        return new
+    return os.path.join(fb, "history.json")
+
+
 class Metrics:
-    """Co 5 s: stan, CPU, RAM, gracze; co 15 s: TPS przez RCON. Godzina historii w pamięci."""
+    """Co 5 s: stan, CPU, RAM, gracze; co 15 s: TPS przez RCON. Godzina surowych pomiarów w pamięci,
+    dłuższa historia (kubełki 1/10 min, zdarzenia) w MetricsHistory."""
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.store = None              # MetricsHistory, ustawiane w main()
+        self.last_state = None
         self.hist = collections.deque(maxlen=720)
         self.now = {}
         self.dims = []
@@ -705,6 +921,7 @@ class Metrics:
             pass
         point = {"t": int(time.time()), "cpu": cpu, "rss": rss,
                  "players": players["online"] if players else None, "tps": tps, "mspt": mspt}
+        self.record(point, state, sh.get("SubState", ""), pid)
         with self.lock:
             if pid or self.hist:
                 self.hist.append(point)
@@ -717,6 +934,22 @@ class Metrics:
                         "tps": last_tps["tps"] if last_tps and players else None,
                         "mspt": last_tps["mspt"] if last_tps and players else None}
         self.n += 1
+
+    def record(self, point, state, sub, pid):
+        """Do trwałej historii: pomiary działającego serwera i zmiany stanu (start/stop/awaria)."""
+        st = self.store
+        if st is None:
+            return
+        running = state == "active" and bool(pid)
+        prev = self.last_state
+        if prev is not None and running != prev:
+            st.event("start" if running else ("crash" if sub == "auto-restart" or state == "failed" else "stop"),
+                     point["t"])
+        self.last_state = running
+        if running:
+            st.add(point)
+        else:
+            st.flush_open(point["t"])
 
     def loop(self):
         while True:
@@ -2638,13 +2871,25 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, status())
 
     def api_get_metrics(self, q):
-        _, _, hist = METRICS.snapshot()
+        """Do 1 h: surowe pomiary co 5 s; 24 h: kubełki 1 min; 7 dni: kubełki 10 min (śr./min/maks.).
+        Do tego zdarzenia: start/stop/awaria serwera i aktualizacje GTNH (state/update-history)."""
         try:
-            rng = min(max(int(q.get("range") or 3600), 60), 30 * 86400)
+            rng = min(max(int(q.get("range") or 3600), 60), 7 * 86400)
         except ValueError:
             raise ApiError(400, "nieprawidłowy zakres")
-        since = time.time() - rng
-        return self._send(200, [h for h in hist if h["t"] >= since])
+        now = time.time()
+        since = now - rng
+        st = METRICS.store
+        if rng <= 3600 or st is None:
+            _, _, hist = METRICS.snapshot()
+            res, pts = 5, [h for h in hist if h["t"] >= since]
+        else:
+            res, pts = st.series(rng, now)
+        events = st.events_since(since) if st else []
+        events += [{"t": h["t"], "ev": "update", "from": h["from"], "to": h["to"], "result": h["result"]}
+                   for h in update_history(50) if h["t"] >= since]
+        events.sort(key=lambda e: e["t"])
+        return self._send(200, {"res": res, "points": pts, "events": events})
 
     def api_get_logs(self, q):
         return self._send(200, logs(q.get("cursor", "")))
@@ -3245,11 +3490,21 @@ def main():
     prism_recover()
     if not load_users():
         print(f"Brak kont w {USERS_FILE} — utwórz: gtnh web user add <login> --role admin", flush=True)
+    METRICS.store = MetricsHistory(metrics_history_path())
+    METRICS.store.load()
+    threading.Thread(target=METRICS.store.loop, daemon=True).start()
     threading.Thread(target=METRICS.loop, daemon=True).start()
     threading.Thread(target=prism_auto_loop, daemon=True).start()
     srv = ThreadingHTTPServer((bind, port), Handler)
     srv.daemon_threads = True
     print(f"gtnh-web: http://{bind}:{port}/", flush=True)
+
+    def stop(signum, frame):          # systemctl stop/restart: historia wykresów nie gubi ostatniej minuty
+        METRICS.store.flush_open(time.time() + 3600)
+        METRICS.store.save()
+        raise SystemExit(0)
+    import signal
+    signal.signal(signal.SIGTERM, stop)
     srv.serve_forever()
 
 

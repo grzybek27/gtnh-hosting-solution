@@ -35,8 +35,10 @@ Panel w wersji angielskiej (język przełączasz w panelu bocznym).
 | ![Przegląd](docs/img/overview.png) | ![Konsola](docs/img/console.png) |
 | **Mody i configi** | **Paczka klienta** |
 | ![Mody i configi](docs/img/mods.png) | ![Paczka klienta](docs/img/client-pack.png) |
+| **Aktualizacje** | **Backupy** |
+| ![Aktualizacje](docs/img/updates.png) | ![Backupy](docs/img/backups.png) |
 
-Więcej w [docs/img](docs/img): backupy, konfiguracja, pliki, system, użytkownicy i strona logowania.
+Więcej w [docs/img](docs/img): konfiguracja, pliki, system, użytkownicy i strona logowania.
 
 ## Jak to działa
 
@@ -136,6 +138,8 @@ Certyfikaty obsługuje proxy, a panel zostaje na HTTP w sieci wewnętrznej.
    ```
 4. Opcjonalnie zamknij bezpośredni dostęp: zaporą Proxmox na kontenerze GTNH otwórz port 8080 tylko dla IP proxy. (`gtnh set WEB_BIND 127.0.0.1` działa tylko wtedy, gdy proxy jest w tym samym kontenerze: każdy LXC ma własną sieć.)
 
+Te same dwa ustawienia są w panelu w **Konfiguracja → Panel** (działają od razu, bez restartu). Gdy panel widzi żądania od proxy, któremu nie ufa, pokazuje adminowi ostrzeżenie z przyciskiem **Ufaj temu proxy**, który dopisuje adres tego proxy.
+
 Bez `WEB_TRUST_PROXY=yes` panel ignoruje nagłówki `X-Forwarded-*`, więc nikt nie może podszyć się pod inny adres IP.
 
 Przekieruj cały host, nie tylko `/api/`. Launchery graczy pobierają paczkę klienta z `/client/` i `/prism/`. Jeśli włączysz publiczne pobieranie paczki, ustaw `WEB_TRUST_PROXY=yes`, żeby limit zapytań liczył prawdziwe IP graczy, a nie adres proxy.
@@ -158,7 +162,9 @@ Dostęp:
 - link z tokenem działa bez logowania i można go unieważnić;
 - opcjonalny przełącznik dodaje przycisk **Pobierz** na stronie logowania, więc paczkę pobierze każdy, kto otworzy panel.
 
-W *Adres panelu dla graczy* wpisz publiczny adres, którego używają gracze (np. `https://mc.example.pl`). Trafia on do ich instancji.
+W *Publiczny adres panelu* wpisz adres, którego używają gracze (np. `https://mc.example.pl`). Trafia do wszystkich linków i do ich instancji. Jeśli zostawisz go pustym, panel użyje adresu, pod którym go otworzyłeś; za zaufanym reverse proxy (`WEB_TRUST_PROXY=yes`) to adres `https://` z proxy, nigdy IP kontenera. Adres serwera w instancji to sama domena bez portu, gdy adres jest HTTPS albo gra działa na porcie 25565, więc rekord SRV w DNS może wskazać graczom właściwy port.
+
+**Przebudowa automatyczna:** po aktualizacji GTNH (ręcznej albo automatycznej) panel sam przebudowuje paczkę klienta w tle, więc gracze przy następnym starcie dostają pasującego klienta. Wyłączysz to na stronie **Aktualizacje**. Zmiany modów i configów klienta dalej czekają na *Zbuduj teraz*, żeby paczka nie budowała się po każdym wgranym pliku. Nieudana automatyczna budowa nie jest ponawiana aż do kolejnej wersji albo ręcznej budowy.
 
 Zanim włączysz publiczne pobieranie, sprawdź licencje dodanych modów: część autorów nie pozwala na ich rozpowszechnianie.
 
@@ -174,6 +180,7 @@ Zanim włączysz publiczne pobieranie, sprawdź licencje dodanych modów: częś
 gtnh check          # czy jest nowa wersja GTNH / Javy / gtnh
 gtnh update --dry-run   # plan aktualizacji: co się zmieni i co wymaga uwagi (nic nie zmienia)
 gtnh update         # najnowsza stabilna (albo: gtnh update 2.9.3 | URL | plik.zip)
+gtnh update --reinstall   # wgraj ponownie bieżącą wersję (np. po zablokowanej automatycznej aktualizacji)
 gtnh rollback       # powrót do poprzedniej wersji wraz ze światem sprzed aktualizacji
 gtnh java update    # aktualizacja Javy (poprawki bezpieczeństwa)
 gtnh self-update    # aktualizacja samego narzędzia
@@ -199,13 +206,15 @@ gtnh self-update    # aktualizacja samego narzędzia
 
 **Kanał beta:** przed wydaniem GTNH publikuje bety i kandydatów na wydanie następnej wersji (np. `2.9.0-beta-2`, `2.9.0-RC-1`). `gtnh update beta` instaluje najnowsze z nich: najnowszy RC, a jeśli go nie ma, najnowszą betę. Gdy nie ma żadnego, instaluje najnowszą wersję stabilną. `gtnh set PACK_CHANNEL beta` sprawia, że `gtnh update` i `gtnh check` stale śledzą bety; `stable` (domyślnie) nigdy ich nie proponuje. Można też podać konkretną: `gtnh update 2.9.0-RC-1`. Wydania testowe mogą mieć błędy. Najpierw powstaje zwykły backup aktualizacji, a `gtnh rollback` przywraca poprzednią wersję razem ze światem.
 
-**Nocna automatyczna aktualizacja (opcjonalna):** `gtnh schedule update '*-*-* 04:00'` (`off` wyłącza). Co noc sprawdza nową paczkę i instaluje ją tylko, gdy spełnione są oba warunki:
+**Automatyczna aktualizacja (opcjonalna):** `gtnh schedule update '*-*-* 04:00'` (`off` wyłącza; dowolny kalendarz systemd, np. `Mon *-*-* 05:00`). Przy każdym zaplanowanym uruchomieniu sprawdza nową paczkę i instaluje ją tylko, gdy spełnione są oba warunki:
 - nowa wersja jest w tej samej linii (2.9.2 → 2.9.3; na kanale beta także 2.9.0-beta-1 → 2.9.0-RC-1). Nowa linia wersji (2.9 → 2.10) migruje świat, więc tylko ją zgłasza i zostawia Tobie;
 - serwer działa.
 
-Gracze dostają zwykłe ostrzeżenia o restarcie. Najpierw powstaje backup aktualizacji. Potem serwer musi zgłosić gotowość w czasie `START_TIMEOUT`. Jeśli tego nie zrobi, aktualizacja jest wycofywana z tego backupu, a serwer startuje na starej wersji. Tej wersji nie próbuje ponownie, dopóki nie zaktualizujesz ręcznie. Błąd pobierania jest po prostu ponawiany następnej nocy. Wyniki: `journalctl -u gtnh-update`. Zaplanowane backupy i restarty czekają na trwającą aktualizację.
+Gracze dostają zwykłe ostrzeżenia o restarcie. Najpierw powstaje backup aktualizacji. Potem serwer musi zgłosić gotowość w czasie `START_TIMEOUT`. Jeśli tego nie zrobi, aktualizacja jest wycofywana z tego backupu, a serwer startuje na starej wersji. Tej wersji nie próbuje ponownie, dopóki nie zaktualizujesz ręcznie. Błąd pobierania jest po prostu ponawiany przy kolejnym zaplanowanym uruchomieniu. Wyniki: `journalctl -u gtnh-update`. Zaplanowane backupy i restarty czekają na trwającą aktualizację.
 
 **Downgrade jest zablokowany**, gdy istnieje świat: świat zapisany przez nowszą paczkę zwykle nie wczyta się w starszej (mapy ID bloków i przedmiotów), a FML potrafi uznać go za „utterly corrupted”. Użyj `gtnh rollback`, który przywraca świat sprzed aktualizacji. Blokadę omija `--force`, ale panel WWW nigdy go nie przekaże.
+
+**Ponowna instalacja i historia:** `gtnh update --reinstall [WERSJA]` wgrywa wersję ponownie, nawet jeśli jest już zainstalowana, i zdejmuje blokadę po nieudanej automatycznej próbie. Nigdy nie pozwala na downgrade. Każda aktualizacja, nieudana automatyczna próba i cofnięcie trafia do `/opt/gtnh/state/update-history`: czas, wersje, wynik i czy ręcznie, czy automatycznie. Panel pokazuje tę historię na stronie **Aktualizacje**.
 
 ### Próba aktualizacji na klonie
 
@@ -246,7 +255,7 @@ gtnh backup list
 gtnh backup restore latest    # albo nazwa pliku; obecny stan trafia do server.pre-restore-*
 gtnh schedule backup '*-*-* 05:00'    # codziennie o 5:00, trzyma 14 ostatnich (domyślnie wyłączone; instalator: GTNH_BACKUP_TIMER=yes)
 gtnh schedule restart '*-*-* 04:30'   # opcjonalny codzienny restart z ostrzeżeniem
-gtnh schedule update '*-*-* 04:00'    # opcjonalna nocna aktualizacja GTNH z automatycznym wycofaniem (zob. Aktualizacje)
+gtnh schedule update '*-*-* 04:00'    # opcjonalna automatyczna aktualizacja GTNH wg harmonogramu, z wycofaniem (zob. Aktualizacje)
 ```
 
 Backup pomija mody i biblioteki, bo odtwarza się je z paczki i overlay. Dzięki temu jest mały i szybki. Działa z niskim priorytetem CPU/IO, żeby nie zabierać zasobów serwerowi.

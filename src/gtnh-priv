@@ -22,7 +22,7 @@ umask 0022
 
 GTNH=/opt/gtnh/bin/gtnh
 UPLOAD_DIR=/opt/gtnh/state/upload
-SET_KEYS=" JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT START_TIMEOUT BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE KEEP_RELEASES RESTART_WARN WEB_PORT WEB_BIND JVM_MODE PACK_CHANNEL "
+SET_KEYS=" JAVA_VERSION HEAP GC COMPACT_HEADERS HUGEPAGES JVM_EXTRA SERVER_ARGS FML_AUTO_CONFIRM STOP_TIMEOUT START_TIMEOUT BACKUP_KEEP BACKUP_KEEP_UPDATE BACKUP_ZSTD_LEVEL BACKUP_EXCLUDE KEEP_RELEASES RESTART_WARN WEB_PORT WEB_BIND JVM_MODE PACK_CHANNEL WEB_TRUST_PROXY WEB_PROXY_FROM "
 
 RE_BACKUP='^gtnh-[0-9]{8}-[0-9]{6}-[0-9A-Za-z.-]+-[a-z][a-z0-9]*\.tar\.zst$'
 RE_VERSION='^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.-]+)?$'
@@ -85,9 +85,14 @@ validate() {
     -y)
       (( n >= 2 )) || refuse "bad call"
       case ${a[1]} in
-        rebuild|cleanup) nargs 2 ;;
+        rebuild|cleanup|rollback) nargs 2 ;;
         update)
-          (( n == 2 )) || { nargs 3; [[ ${a[2]} =~ $RE_VERSION ]] || refuse "bad version"; } ;;
+          case $n in
+            2) ;;
+            3) [[ ${a[2]} == --reinstall || ${a[2]} =~ $RE_VERSION ]] || refuse "bad version" ;;
+            4) [[ ${a[2]} == --reinstall && ${a[3]} =~ $RE_VERSION ]] || refuse "bad version" ;;
+            *) refuse "bad update call" ;;
+          esac ;;
         backup)
           nargs 4; [[ ${a[2]} == restore && ${a[3]} =~ $RE_BACKUP ]] || refuse "bad backup name" ;;
         *) refuse "command not allowed" ;;

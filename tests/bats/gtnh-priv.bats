@@ -33,6 +33,9 @@ refused() { ARGS=("$@"); ARGV=("$@"); run validate; [ "$status" -eq 64 ] || { ec
 @test "destructive commands need -y and valid arguments" {
   allowed -y rebuild; allowed -y cleanup
   allowed -y update; allowed -y update 2.9.3; allowed -y update 2.8.0-beta-2
+  allowed -y update --reinstall; allowed -y update --reinstall 2.9.3; allowed -y rollback
+  refused -y update --force; refused -y update --reinstall --force; refused -y update 2.9.3 --reinstall
+  refused -y update --reinstall 2.9.3 x; refused -y rollback 2.9.2; refused rollback
   allowed -y backup restore gtnh-20261220-101010-2.9.3-manual.tar.zst
   allowed -y backup restore gtnh-20261220-101010-2.9.3-pre-qa2.tar.zst
   refused -y backup restore gtnh-20261220-101010-2.9.3-2.tar.zst
@@ -48,6 +51,7 @@ refused() { ARGS=("$@"); ARGV=("$@"); run validate; [ "$status" -eq 64 ] || { ec
 
 @test "set: only whitelisted keys, single-line values" {
   allowed set HEAP 10G
+  allowed set WEB_TRUST_PROXY yes; allowed set WEB_PROXY_FROM '192.168.8.195 10.0.0.2'; allowed set WEB_PROXY_FROM ''
   allowed set JVM_EXTRA ''
   allowed set JVM_EXTRA '-XX:+UseLargePages -Dfoo=bar'
   allowed set WEB_PORT 8080

@@ -248,6 +248,7 @@ EXPECTED_ROLE = {
     "api_get_users": "admin", "api_post_users": "admin", "api_get_audit": "admin",
     "api_get_props": "admin", "api_post_props": "admin", "api_post_rcon_setup": "admin",
     "api_get_gtnhconf": "admin", "api_post_gtnhconf": "admin", "api_post_jvm_custom": "admin",
+    "api_post_proxy_trust": "admin",
     "api_post_schedule": "admin",
     "api_get_backups_download": "admin", "api_post_backups_delete": "admin",
     "api_post_mods": "admin", "api_put_mods_upload": "admin",
@@ -257,7 +258,7 @@ EXPECTED_ROLE = {
     "api_get_configs": "admin", "api_get_configs_search": "admin", "api_post_configs": "admin",
     "api_post_subackups_config": "admin", "api_get_subackups_download": "admin", "api_post_subackups_delete": "admin",
     "api_get_prism": "viewer", "api_get_prism_download": "viewer",
-    "api_get_profile": "admin", "api_post_profile_cancel": "operator",
+    "api_get_profile": "admin", "api_post_profile_cancel": "operator", "api_get_updates": "admin",
     "api_post_prism": "admin", "api_put_prism_upload": "admin",
 }
 
@@ -446,9 +447,9 @@ class EndToEndTests(unittest.TestCase):
         reset_auth()
         make_users(admin="admin", kuba="operator", ola="viewer")
 
-    def req(self, method, path, body=None, cookie=None, xgtnh=True):
+    def req(self, method, path, body=None, cookie=None, xgtnh=True, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        h = {}
+        h = dict(headers or {})
         if xgtnh:
             h["X-GTNH"] = "1"
         if cookie:
@@ -478,6 +479,24 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((st, body["user"], body["role"]), (200, "ola", "viewer"))
         self.assertEqual(self.req("POST", "/api/logout", {}, cookie=ck)[0], 200)
         self.assertEqual(self.req("GET", "/api/me", cookie=ck)[0], 401)
+
+    def test_proxy_untrusted_banner(self):
+        ck = self.login("admin")
+        fwd = {"X-Forwarded-For": "203.0.113.7, evil<script>", "X-Forwarded-Proto": "https"}
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}):
+            self.assertIsNone(self.req("GET", "/api/me", cookie=ck)[1]["proxy_untrusted"])  # bez nagłówków
+            st, body, _ = self.req("GET", "/api/me", cookie=ck, headers=fwd)
+            self.assertEqual((st, body["proxy_untrusted"]), (200, "127.0.0.1"))  # IP z gniazda
+            self.assertNotIn("203.0.113.7", json.dumps(body))  # bez echa nagłówków
+            st, body, _ = self.req("GET", "/api/me", cookie=ck, headers={"X-Forwarded-Proto": "https"})
+            self.assertEqual(body["proxy_untrusted"], "127.0.0.1")
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "10.0.0.1"}):
+            self.assertEqual(self.req("GET", "/api/me", cookie=ck, headers=fwd)[1]["proxy_untrusted"], "127.0.0.1")
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "127.0.0.1"}):
+            self.assertIsNone(self.req("GET", "/api/me", cookie=ck, headers=fwd)[1]["proxy_untrusted"])
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}):
+            ck = self.login("kuba")
+            self.assertNotIn("proxy_untrusted", self.req("GET", "/api/me", cookie=ck, headers=fwd)[1])
 
     def test_unauthenticated(self):
         self.assertEqual(self.req("GET", "/api/me")[0], 401)
@@ -648,10 +667,10 @@ class PrismTests(unittest.TestCase):
         self.assertIn("config/with space.cfg", m)
         self.assertEqual(self.meta["replaced"], [["journeymap-1.7.10-5.2.10-fairplay.jar",
                                                   "journeymap-1.7.10-5.2.33-unlimited.jar"]])
-        idx = read_text(web.prism_path("out", "index.toml"))
+        idx = read_text(web.prism_out(web.prism_meta(), "index.toml"))
         self.assertIn('file = "servers.dat"\nhash = ', idx)
         self.assertRegex(idx, r'file = "servers.dat"\nhash = "[0-9a-f]{64}"\npreserve = true')
-        pack = read_text(web.prism_path("out", "pack.toml"))
+        pack = read_text(web.prism_out(web.prism_meta(), "pack.toml"))
         self.assertIn(hashlib.sha256(idx.encode()).hexdigest(), pack)
         self.assertIn('forge = "10.13.4.1614"', pack)
 
@@ -660,7 +679,7 @@ class PrismTests(unittest.TestCase):
 
     def test_bootstrap_zip(self):
         import zipfile
-        with zipfile.ZipFile(web.prism_path("out", self.meta["file"])) as z:
+        with zipfile.ZipFile(web.prism_out(self.meta, self.meta["file"])) as z:
             names = z.namelist()
             cfg = z.read("Test Pack/instance.cfg").decode()
         self.assertIn("Test Pack/.minecraft/packwiz-installer-bootstrap.jar", names)
@@ -694,12 +713,317 @@ class PrismTests(unittest.TestCase):
                 web.prism_fetch(self.VER, "17", lambda *_: None)
         self.assertFalse(os.path.exists(jar))
 
+    def _auto(self, now=None):
+        with mock.patch.object(web, "systemd_show", lambda *a: {"ActiveState": "inactive"}):
+            return web.prism_auto_reason(now)
+
+    def _set_version(self, ver, age=600):
+        vp = os.path.join(HOME, "state/version")
+        with open(vp, "w") as f:
+            f.write(ver)
+        old = time.time() - age
+        os.utime(vp, (old, old))
+        self.addCleanup(self._restore_version, vp)
+
+    def _restore_version(self, vp):
+        with open(vp, "w") as f:
+            f.write(self.VER)
+
+    def test_auto_build_only_on_version_change(self):
+        web.JOB.ended = 0
+        self._set_version(self.VER)
+        self.assertIsNone(self._auto())                      # nic się nie zmieniło
+        os.remove(os.path.join(HOME, "overlay/client/mods/zoom-2.0.jar"))
+        self.assertIsNone(self._auto())                      # zmiana dodatków: tylko ręcznie
+        self._set_version("9.9.10")
+        self.assertEqual(self._auto(), ("version", "9.9.10|version"))
+
+    def test_auto_build_waits_for_quiet(self):
+        web.JOB.ended = 0
+        self._set_version("9.9.10", age=10)                  # wersja dopiero co się zmieniła
+        self.assertEqual(self._auto(), "wait")
+        self._set_version("9.9.10")
+        web.JOB.ended = time.time()                          # zadanie dopiero się skończyło
+        self.assertEqual(self._auto(), "wait")
+        web.JOB.ended = 0
+        with mock.patch.object(web, "systemd_show", lambda *a: {"ActiveState": "activating"}):
+            self.assertEqual(web.prism_auto_reason(), "wait")  # trwa gtnh-update.service
+        with mock.patch.object(web.JOB, "running", True):
+            self.assertEqual(self._auto(), "wait")
+
+    def test_auto_build_respects_setting_and_failure(self):
+        web.JOB.ended = 0
+        self._set_version("9.9.10")
+        s = web.prism_settings()
+        s["auto_build"] = False
+        web.prism_save(s)
+        self.assertIsNone(self._auto())
+        s["auto_build"] = True
+        web.prism_save(s)
+        web.write_atomic(web.prism_path("auto.json"), json.dumps({"failed": "9.9.10|version"}))
+        self.assertIsNone(self._auto())                      # ta sama przyczyna nie wraca w pętli
+        self._set_version("9.9.11")
+        self.assertEqual(self._auto(), ("version", "9.9.11|version"))
+
+    def test_auto_build_on_old_build_format(self):
+        web.JOB.ended = 0
+        self._set_version(self.VER)
+        m = dict(self.meta)
+        m.pop("public_file")
+        web.write_atomic(web.prism_path("out", "build.json"), json.dumps(m))
+        self.assertEqual(self._auto(), ("format", f"{self.VER}|format"))
+
+    def test_server_addr_never_bare_ip_when_https_known(self):
+        s = web.prism_settings()
+        s["base_url"] = s["server_addr"] = ""
+        e = web.prism_effective(s, "https://panel.example.pl")
+        self.assertEqual((e["server_addr"], e["base_url"]), ("panel.example.pl", "https://panel.example.pl"))
+        web.prism_seen_save("https://panel.example.pl")
+        try:
+            e = web.prism_effective(s, "10.0.0.5:8080")        # budowa kliknięta spod IP z LAN-u
+            self.assertEqual((e["server_addr"], e["base_url"]), ("panel.example.pl", "https://panel.example.pl"))
+            s2 = dict(s, server_addr="mc.example.pl")          # ręczne ustawienie zawsze wygrywa
+            self.assertEqual(web.prism_effective(s2, "10.0.0.5:8080")["server_addr"], "mc.example.pl")
+        finally:
+            os.remove(web.prism_path("seen.json"))
+
+    def test_auto_build_runs_and_records(self):
+        web.JOB.ended = 0
+        self._set_version(self.VER)
+        m = dict(self.meta)
+        m.pop("public_file")
+        web.write_atomic(web.prism_path("out", "build.json"), json.dumps(m))
+        with mock.patch.object(web, "systemd_show", lambda *a: {"ActiveState": "inactive"}):
+            self.assertEqual(web.prism_auto_tick(), "format")
+        for _ in range(100):
+            if not web.JOB.running:
+                break
+            time.sleep(0.05)
+        self.assertEqual(web.JOB.rc, 0, web.JOB.output)
+        self.assertTrue(web.prism_auto_state()["last"]["ok"])
+        self.assertTrue(web.prism_meta().get("public_file"))
+        self.assertEqual(web.prism_meta()["base"], "http://mc.example:8080")   # adres z poprzedniej budowy
+
+    # --- wyścigi auto-budowy (C)
+    def _out(self):
+        return sorted(os.listdir(web.prism_path("out")))
+
+    def test_build_switches_generation_atomically(self):
+        g1 = self.meta["gen"]
+        self.assertTrue(web.PRISM_GEN.match(g1))
+        self.assertEqual(self._out(), ["build.json", g1])
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        g2 = web.prism_meta()["gen"]
+        self.assertNotEqual(g1, g2)
+        self.assertEqual(self._out(), sorted(["build.json", g1, g2]))   # poprzednia zostaje dla trwających synchronizacji
+        st, body = self.get(f"/prism/{self.tok}/index.toml")
+        self.assertEqual(body.decode(), read_text(web.prism_out(web.prism_meta(), "index.toml")))
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        self.assertNotIn(g1, self._out())                                 # starsze sprzątnięte
+
+    def test_failed_build_keeps_old_pack(self):
+        g1 = self.meta["gen"]
+        with mock.patch.object(web, "servers_dat", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                web.prism_build(self.log.append)
+        self.assertEqual(self._out(), ["build.json", g1])                 # bez połówki nowej budowy
+        self.assertEqual(web.prism_meta()["gen"], g1)
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+
+    def test_restart_mid_build_leftovers_are_recovered(self):
+        """Restart panelu w trakcie budowy: niedokończona generacja i resztki starego układu znikają,
+        bieżąca budowa jest nietknięta i dalej serwowana."""
+        g1, out = self.meta["gen"], web.prism_path("out")
+        for d in ("g9999999999999/files/mods", "files.new/mods"):
+            os.makedirs(os.path.join(out, d))
+        for f in (".boot.zip", ".boot-public.zip"):
+            open(os.path.join(out, f), "wb").close()
+        web.prism_recover()
+        self.assertEqual(self._out(), ["build.json", g1])
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+        web.write_atomic(os.path.join(out, "build.json"), "{nie json")
+        os.makedirs(os.path.join(out, "g9999999999999"))
+        web.prism_recover()                                               # nieczytelny build.json: nic nie ruszamy
+        self.assertIn(g1, self._out())
+
+    def test_restart_keeps_previous_generation(self):
+        """Restart panelu: poprzednia generacja zostaje (trwające synchronizacje), starsze i przerwane znikają."""
+        g1 = self.meta["gen"]
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        g2 = web.prism_meta()["gen"]
+        out = web.prism_path("out")
+        os.makedirs(os.path.join(out, "g1000000000"))                     # bardzo stara
+        os.makedirs(os.path.join(out, "g9999999999999"))                  # przerwana (nowsza niż bieżąca)
+        web.prism_recover()
+        self.assertEqual(self._out(), sorted(["build.json", g1, g2]))
+
+    def test_legacy_layout_still_served_then_migrated(self):
+        """Build sprzed generacji (pliki wprost w out/) działa do pierwszej przebudowy i jedną dłużej."""
+        out, m = web.prism_path("out"), dict(self.meta)
+        g1 = m.pop("gen")
+        for n in os.listdir(os.path.join(out, g1)):
+            os.replace(os.path.join(out, g1, n), os.path.join(out, n))
+        os.rmdir(os.path.join(out, g1))
+        web.write_atomic(os.path.join(out, "build.json"), json.dumps(m))
+        web.prism_recover()
+        self.assertIn("files", self._out())
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+        self.assertEqual(self.get(f"/prism/{self.tok}/{m['file']}")[0], 200)
+        web.prism_build(self.log.append)
+        self.assertIn("files", self._out())                               # poprzednia (stara) zostaje
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        self.assertEqual([n for n in self._out() if not n.startswith("g")], ["build.json"])
+
+    def test_job_end_time_set_with_running_false(self):
+        web.JOB.ended = 0
+        self.assertTrue(web.JOB.start("t", "t", lambda log: None))
+        for _ in range(100):
+            with web.JOB.lock:
+                if not web.JOB.running:
+                    self.assertGreater(web.JOB.ended, 0)            # auto-budowa od razu widzi „świeżo skończone”
+                    break
+            time.sleep(0.01)
+        self.assertEqual(self._auto(), None)              # nic do zrobienia, ale nie przez brak ended
+        self._set_version("9.9.10")
+        self.assertEqual(self._auto(), "wait")
+
+    def test_manual_build_and_token_blocked_during_auto_build(self):
+        ck = None
+        make_users(admin="admin")
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/api/login", json.dumps({"username": "admin", "password": "admin-password-123"}),
+                  {"X-GTNH": "1", "Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        ck = r.getheader("Set-Cookie").split(";")[0]
+        c.close()
+
+        def post(body):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request("POST", "/api/prism", json.dumps(body), {"X-GTNH": "1", "Cookie": ck, "Content-Type": "application/json"})
+            r = c.getresponse()
+            out = r.status, json.loads(r.read() or b"{}")
+            c.close()
+            return out
+        gate = threading.Event()
+        self.assertTrue(web.JOB.start("prism-auto", "Automatyczna budowa paczki klienta", lambda log: gate.wait(5)))
+        try:
+            self.assertEqual(post({"op": "build"})[0], 409)              # „Zbuduj teraz” w trakcie auto-budowy
+            st, body = post({"op": "token"})
+            self.assertEqual(st, 409)                                     # zip startowy miałby stary token
+            self.assertEqual(web.prism_settings()["token"], self.tok)
+        finally:
+            gate.set()
+            for _ in range(100):
+                if not web.JOB.running:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(post({"op": "token"})[0], 200)
+
+    def test_version_change_during_build_rebuilds_later(self):
+        """gtnh update (CLI/timer) w trakcie auto-budowy: paczka ma wersję ze startu, kolejny tick buduje nową."""
+        real = web.prism_fetch
+
+        def fetch(ver, java, log):
+            r = real(ver, java, log)
+            self._set_version("9.9.10")                              # aktualizacja wskakuje w połowie budowy
+            return r
+        with mock.patch.object(web, "prism_fetch", fetch):
+            web.prism_build(self.log.append)
+        self.assertEqual(web.prism_meta()["version"], self.VER)
+        web.JOB.ended = 0
+        self._set_version("9.9.10")
+        self.assertEqual(self._auto(), ("version", "9.9.10|version"))
+
+    def test_stale_when_effective_address_changes(self):
+        st = web.prism_status(True, "mc.example:8080")
+        self.assertFalse(st["stale"])
+        s = web.prism_settings()
+        s["base_url"] = s["server_addr"] = ""
+        web.prism_save(s)
+        web.prism_build(self.log.append, "127.0.0.1:8080")             # budowa z LAN-u
+        self.assertFalse(web.prism_status(True, "127.0.0.1:8080")["stale"])
+        st = web.prism_status(True, "https://panel.example.com")      # potem przez zaufane proxy
+        self.assertTrue(st["stale"])
+        self.assertEqual(st["defaults"]["base_url"], "https://panel.example.com")
+
+    def test_defaults_show_what_build_uses(self):
+        s = web.prism_settings()
+        s["base_url"] = s["server_addr"] = ""
+        web.prism_save(s)
+        web.prism_seen_save("https://panel.example.com")
+        self.addCleanup(lambda: os.path.exists(web.prism_path("seen.json")) and os.remove(web.prism_path("seen.json")))
+        st = web.prism_status(True, "192.168.8.110:8080")
+        self.assertEqual((st["defaults"]["base_url"], st["defaults"]["server_addr"]),
+                         ("https://panel.example.com", "panel.example.com"))
+        self.assertEqual(web.prism_effective(s, "192.168.8.110:8080")["base_url"], st["defaults"]["base_url"])
+
+    def test_manual_build_clears_auto_failure(self):
+        web.write_atomic(web.prism_path("auto.json"), json.dumps(
+            {"last": {"t": 1, "reason": "version", "version": self.VER, "ok": False, "error": "brak zainstalowanej wersji GTNH"},
+             "failed": f"{self.VER}|version"}))
+        with mock.patch.object(web, "ui_lang", return_value="en"):
+            self.assertEqual(web.prism_status(True)["auto"]["last"]["error"], "no GTNH version installed")
+        web.prism_build(self.log.append)
+        a = web.prism_auto_state()
+        self.assertIsNone(a["failed"])
+        self.assertFalse(a["last"]["ok"])
+        self.assertTrue(a["last"]["superseded"])
+
+    def test_client_info_reports_public_zip_size(self):
+        s = web.prism_settings()
+        s["public"] = True
+        web.prism_save(s)
+        st, body = self.get("/client/info")
+        self.assertEqual(st, 200)
+        info = json.loads(body)
+        st, data = self.get(info["url"])
+        self.assertEqual((st, info["size"]), (200, len(data)))
+        self.assertNotEqual(self.meta["size"], self.meta["public_size"])
+
+    def test_ports_limited_to_valid_range(self):
+        for ok in ("mc.example.com", "mc.example.com:1", "mc.example.com:65535", "a:25565"):
+            self.assertTrue(web.PRISM_ADDR.match(ok), ok)
+        for bad in ("evil.com:99999", "evil.com:65536", "evil.com:0", "evil.com:00080"):
+            self.assertFalse(web.PRISM_ADDR.match(bad), bad)
+        self.assertTrue(web.PRISM_BASE.match("https://panel.example.com:8443/gtnh"))
+        self.assertFalse(web.PRISM_BASE.match("https://evil.com:99999"))
+        web.prism_seen_save("https://evil.com:99999")
+        self.assertEqual(web.prism_seen(), "")
+
+    def test_job_log_lines_translated(self):
+        with mock.patch.object(web, "ui_lang", return_value="en"):
+            for pl, en in (("› Pobieram packwiz-installer-bootstrap", "› Downloading packwiz-installer-bootstrap"),
+                           ("  1500 plików paczki…", "  1500 pack files…"),
+                           ("✔ Gotowe: 658 plików (0 MB) do synchronizacji, instancja startowa GTNH_2.9.3.zip.",
+                            "✔ Done: 658 files (0 MB) to sync, start instance GTNH_2.9.3.zip."),
+                           ("› Automatyczna budowa paczki klienta: nowa wersja GTNH 2.9.3",
+                            "› Automatic client pack build: new GTNH version 2.9.3"),
+                           ("✘ brak zainstalowanej wersji GTNH", "✘ no GTNH version installed"),
+                           ("  + mods/zoom-2.0.jar", "  + mods/zoom-2.0.jar")):
+                self.assertEqual(web.tr_line(pl), en)
+            for line in self.log:                                     # każda linia prawdziwej budowy
+                self.assertNotRegex(web.tr_line(line), r"[ąćęłńóśźż]|Pobieram|Gotowe|plików", line)
+        self.assertEqual(web.tr_line("› Pobieram x"), "› Pobieram x")    # PL bez zmian
+
+    def test_defaults_from_public_origin(self):
+        d = web.prism_defaults("https://panel.example.pl")
+        self.assertEqual((d["base_url"], d["server_addr"]), ("https://panel.example.pl", "panel.example.pl"))
+        d = web.prism_defaults("http://10.0.0.5:8080")
+        self.assertEqual(d["base_url"], "http://10.0.0.5:8080")
+        self.assertNotIn("evil", web.prism_defaults('https://evil";x="')["base_url"])
+
     def test_public_endpoints(self):
         self.assertEqual(self.get(f"/prism/{'x' * len(self.tok)}/pack.toml")[0], 404)
         st, body = self.get(f"/prism/{self.tok}/pack.toml")
         self.assertEqual(st, 200)
         self.assertIn(b"packwiz:1.1.0", body)
-        idx = read_text(web.prism_path("out", "index.toml"))
+        idx = read_text(web.prism_out(web.prism_meta(), "index.toml"))
         for rel, data in (("mods/gregtech-5.09.51.jar", b"GT"), ("config/with%20space.cfg", b"b=2\n"),
                           ("mods/zoom-2.0.jar", b"ZOOM")):
             st, body = self.get(f"/prism/{self.tok}/{rel}")
@@ -863,6 +1187,14 @@ class QaRound2Tests(unittest.TestCase):
         self.assertIn("/Multi_mc_downloads/betas/GT_New_Horizons_2.9.0-RC-1_Java_17-26.zip", urls[0] + urls[1])
         self.assertTrue(any("/Multi_mc_downloads/GT_New_Horizons_2.9.0-RC-1_" in u for u in urls))
 
+    def test_autoupdate_log_drops_journal_placeholders(self):
+        out = "-- No entries --\n"
+        with mock.patch.object(web, "systemd_show", lambda *a: {}), mock.patch.object(web, "run", lambda *a, **k: (0, out)):
+            self.assertEqual(web.autoupdate_info()["log"], [])
+        out = "-- Boot 1a2b --\n2026-12-20T04:30:02+01:00 ct gtnh[1]: ✔ GTNH: 2.9.3 — aktualna.\n"
+        with mock.patch.object(web, "systemd_show", lambda *a: {}), mock.patch.object(web, "run", lambda *a, **k: (0, out)):
+            self.assertEqual(web.autoupdate_info()["log"], ["2026-12-20T04:30:02+01:00 ct gtnh[1]: ✔ GTNH: 2.9.3 — aktualna."])
+
     def test_autoupdate_info(self):
         def show(unit, *props):
             if unit == "gtnh-update.service":
@@ -909,6 +1241,98 @@ class QaRound2Tests(unittest.TestCase):
         with open(web.JOB_FILE, encoding="utf-8") as f:
             self.assertFalse(json.load(f)["running"])
         os.remove(web.JOB_FILE)
+
+
+class OriginTests(unittest.TestCase):
+    def h(self, peer, headers):
+        x = web.Handler.__new__(web.Handler)
+        x.client_address, x.headers = (peer, 1234), headers
+        return x
+
+    HDR = {"Host": "10.0.0.5:8080", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "panel.example.pl"}
+
+    def test_untrusted_forwarded_headers_are_ignored(self):
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}):
+            self.assertEqual(self.h("1.2.3.4", self.HDR).origin(), "10.0.0.5:8080")
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "10.0.0.1"}):
+            self.assertEqual(self.h("1.2.3.4", self.HDR).origin(), "10.0.0.5:8080")   # nie z proxy
+
+    def test_trusted_proxy_gives_https_origin(self):
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "10.0.0.1"}):
+            self.assertEqual(self.h("10.0.0.1", self.HDR).origin(), "https://panel.example.pl")
+            bad = dict(self.HDR, **{"X-Forwarded-Host": 'evil";touch /tmp/x;"'})
+            self.assertEqual(self.h("10.0.0.1", bad).origin(), "10.0.0.5:8080")
+            self.assertEqual(self.h("10.0.0.1", dict(self.HDR, **{"X-Forwarded-Proto": "gopher"})).origin(), "10.0.0.5:8080")
+
+    def test_seen_origin_only_https(self):
+        web.prism_seen_save("http://10.0.0.5:8080")
+        self.assertEqual(web.prism_seen(), "")
+        web.prism_seen_save("https://panel.example.pl")
+        self.assertEqual(web.prism_seen(), "https://panel.example.pl")
+        os.remove(web.prism_path("seen.json"))
+
+
+class UpdatesTests(unittest.TestCase):
+    def setUp(self):
+        self.state = web.CONF["STATE"]
+        os.makedirs(self.state, exist_ok=True)
+
+    def tearDown(self):
+        for f in ("update-history", "previous_version"):
+            try:
+                os.remove(os.path.join(self.state, f))
+            except OSError:
+                pass
+
+    def write(self, name, text):
+        with open(os.path.join(self.state, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_history_missing_file(self):
+        self.assertEqual(web.update_history(), [])
+
+    def test_history_parses_and_skips_garbage(self):
+        self.write("update-history", "\n".join([
+            "1700000000\t2.9.2\t2.9.3\tok\tmanual",
+            "garbage line",
+            "1700000100\t2.9.3\t2.9.4\tbroken\tauto",          # zły wynik
+            "abc\t2.9.3\t2.9.4\tok\tauto",                     # zły czas
+            "1700000200\t2.9.3\t2.9.4;rm\tok\tauto",           # zła wersja
+            "1700000300\t-\t2.9.0-RC-1\tfail\tauto",
+            "1700000400\t2.9.3\t2.9.4\trollback\tauto\textra",  # za dużo pól
+            "1700000500\t2.9.4\t2.9.3\trollback\tmanual\r"]))
+        h = web.update_history()
+        self.assertEqual([x["t"] for x in h], [1700000500, 1700000300, 1700000000])   # najnowsze pierwsze
+        self.assertEqual(h[1], {"t": 1700000300, "from": None, "to": "2.9.0-RC-1", "result": "fail", "mode": "auto"})
+
+    def test_history_limit(self):
+        self.write("update-history", "".join(f"{1700000000 + i}\t2.9.{i}\t2.9.{i + 1}\tok\tauto\n" for i in range(60)))
+        h = web.update_history()
+        self.assertEqual(len(h), 10)
+        self.assertEqual(h[0]["t"], 1700000059)
+
+    def test_previous_version(self):
+        self.assertIsNone(web.previous_version())
+        self.write("previous_version", "2.9.2\n")
+        bdir = web.CONF["BACKUP_DIR"]
+        os.makedirs(bdir, exist_ok=True)
+        self.assertIsNone(web.previous_version())              # bez kopii gtnh rollback odmówi
+        for n in ("gtnh-20261201-040000-2.9.2-auto.tar.zst", "gtnh-20261201-040000-2.9.21-update.tar.zst"):
+            open(os.path.join(bdir, n), "wb").close()
+            self.addCleanup(os.remove, os.path.join(bdir, n))
+        self.assertIsNone(web.previous_version())              # zła kopia (auto) albo inna wersja
+        ok = os.path.join(bdir, "gtnh-20261201-040000-2.9.2-update.tar.zst")
+        open(ok, "wb").close()
+        self.addCleanup(os.remove, ok)
+        self.assertEqual(web.previous_version(), "2.9.2")
+        self.write("previous_version", "../../etc")
+        self.assertIsNone(web.previous_version())
+
+    def test_action_builders(self):
+        self.assertEqual(web.ACTIONS["update-reinstall"][1](""), ["-y", "update", "--reinstall"])
+        self.assertEqual(web.ACTIONS["update-reinstall"][1]("2.9.3"), ["-y", "update", "--reinstall", "2.9.3"])
+        self.assertEqual(web.ACTIONS["rollback"][1](""), ["-y", "rollback"])
+        self.assertFalse({"update-reinstall", "rollback"} & web.OPERATOR_ACTIONS)
 
 
 class FakeRconServer(threading.Thread):
@@ -1018,6 +1442,88 @@ class QaFixTests(unittest.TestCase):
         self.assertIsNone(web.session_user(tok))
 
 
+class ProxyConfTests(unittest.TestCase):
+    """Reverse proxy z panelu: walidacja, zapis przez gtnh set, przeładowanie CONF bez restartu."""
+    setUpClass = classmethod(EndToEndTests.setUpClass.__func__)
+    tearDownClass = classmethod(EndToEndTests.tearDownClass.__func__)
+    setUp, req, login = EndToEndTests.setUp, EndToEndTests.req, EndToEndTests.login
+    FWD = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https"}
+
+    def fake_set(self):
+        """gtnh set jak w prawdziwym gtnh: podmienia linię KLUCZ="wartość" w gtnh.conf."""
+        path = web.CONF_FILE
+        before = read_text(path) if os.path.exists(path) else ""
+
+        def restore():
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(before)
+            web.CONF = web.load_conf()
+        self.addCleanup(restore)
+        calls = []
+
+        def gtnh(*args, timeout=30):
+            calls.append(args)
+            if args[0] == "set":
+                k, v = args[1], args[2]
+                lines = [l for l in read_text(path).splitlines() if not l.startswith(k + "=")] if os.path.exists(path) else []
+                lines.append(f'{k}="{v}"')
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+            return 0, ""
+        return mock.patch.object(web, "gtnh", gtnh), calls
+
+    def test_validation(self):
+        ok, bad = web.CONF_CHECK["WEB_PROXY_FROM"], web.CONF_CHECK["WEB_TRUST_PROXY"]
+        for v in ("", "192.168.8.195", "10.0.0.1 10.0.0.2", "10.0.0.1,10.0.0.2", "::1 fd00::5"):
+            self.assertTrue(ok(v), v)
+        for v in ("evil.example", "1.2.3.4;rm -rf /", "1.2.3.999", "10.0.0.0/8", " ".join(f"10.0.0.{i}" for i in range(17))):
+            self.assertFalse(ok(v), v)
+        self.assertTrue(bad("yes") and bad("no"))
+        self.assertFalse(bad("true"))
+        self.assertEqual(web.proxy_list("10.0.0.1, 10.0.0.1,10.0.0.2"), ["10.0.0.1", "10.0.0.2"])
+
+    def test_bad_values_never_reach_gtnh(self):
+        ck = self.login("admin")
+        with mock.patch.object(web, "gtnh", return_value=(0, "")) as g:
+            st, body, _ = self.req("POST", "/api/gtnhconf", {"set": {"WEB_PROXY_FROM": "1.2.3.4; reboot"}}, cookie=ck)
+            self.assertEqual(st, 400)
+            st, body, _ = self.req("POST", "/api/gtnhconf", {"set": {"WEB_TRUST_PROXY": "maybe"}}, cookie=ck)
+            self.assertEqual(st, 400)
+        g.assert_not_called()
+
+    def test_save_reloads_conf_without_restart(self):
+        ck = self.login("admin")
+        patcher, calls = self.fake_set()
+        with patcher:
+            self.assertIsNotNone(self.req("GET", "/api/me", cookie=ck, headers=self.FWD)[1]["proxy_untrusted"])
+            st, body, _ = self.req("POST", "/api/gtnhconf", {"set": {"WEB_TRUST_PROXY": "yes",
+                                                                    "WEB_PROXY_FROM": "127.0.0.1,127.0.0.1, 10.0.0.9"}}, cookie=ck)
+            self.assertEqual(st, 200, body)
+        self.assertIn(("set", "WEB_PROXY_FROM", "127.0.0.1 10.0.0.9"), calls)     # zapis w jednej postaci
+        self.assertEqual(web.CONF["WEB_TRUST_PROXY"], "yes")
+        self.assertIsNone(self.req("GET", "/api/me", cookie=ck, headers=self.FWD)[1]["proxy_untrusted"])
+        conn = self.req("GET", "/api/gtnhconf", cookie=ck, headers=self.FWD)
+        self.assertEqual(conn[1]["conn"], {"peer": "127.0.0.1", "forwarded": True, "trusted": True})
+        self.assertNotIn("203.0.113.7", json.dumps(conn[1]["conn"]))
+
+    def test_trust_this_proxy_button(self):
+        patcher, calls = self.fake_set()
+        with patcher, mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": "10.0.0.9"}):
+            for user in ("kuba", "ola"):                                  # tylko admin
+                ck = self.login(user)
+                self.assertEqual(self.req("POST", "/api/proxy/trust", {}, cookie=ck, headers=self.FWD)[0], 403)
+            ck = self.login("admin")
+            st, body, _ = self.req("POST", "/api/proxy/trust", {}, cookie=ck)            # bez nagłówków proxy
+            self.assertEqual(st, 400)
+            self.assertEqual(calls, [])
+            st, body, _ = self.req("POST", "/api/proxy/trust", {}, cookie=ck, headers=self.FWD)
+            self.assertEqual(st, 200, body)
+        # IP z gniazda dopisane do istniejącej listy, nigdy adres z X-Forwarded-For
+        self.assertEqual(calls, [("set", "WEB_PROXY_FROM", "10.0.0.9 127.0.0.1"), ("set", "WEB_TRUST_PROXY", "yes")])
+        self.assertEqual((body["proxy_from"], body["trusted"]), ("10.0.0.9 127.0.0.1", True))
+        self.assertTrue(self.req("GET", "/api/me", cookie=ck, headers=self.FWD)[1]["proxy_untrusted"] is None)
+
+
 class QaEndToEndTests(unittest.TestCase):
     """Serwer i logowanie jak w EndToEndTests (bez ponownego uruchamiania jego testów)."""
     setUpClass = classmethod(EndToEndTests.setUpClass.__func__)
@@ -1046,6 +1552,30 @@ class QaEndToEndTests(unittest.TestCase):
             st, _, _ = self.req("POST", "/api/mods", {"op": "disable", "value": "journeymap*"}, cookie=ck)
             self.assertEqual(st, 200)
 
+
+    def test_update_actions_validation(self):
+        ck = self.login("admin")
+        state = web.CONF["STATE"]
+        os.makedirs(state, exist_ok=True)
+        with mock.patch.object(web.JOB, "start", return_value=True) as js:
+            self.assertEqual(self.req("POST", "/api/action", {"action": "update-reinstall", "arg": "2.9.3;rm"}, cookie=ck)[0], 400)
+            self.assertEqual(self.req("POST", "/api/action", {"action": "update-reinstall", "arg": "2.9.3"}, cookie=ck)[0], 200)
+            self.assertEqual(js.call_args[0][2], ["-y", "update", "--reinstall", "2.9.3"])
+            self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": ""}, cookie=ck)[0], 400)  # brak poprzedniej
+            with open(os.path.join(state, "previous_version"), "w") as f:
+                f.write("2.9.2")
+            bk = os.path.join(web.CONF["BACKUP_DIR"], "gtnh-20261201-040000-2.9.2-update.tar.zst")
+            os.makedirs(os.path.dirname(bk), exist_ok=True)
+            open(bk, "wb").close()
+            self.addCleanup(os.remove, bk)
+            try:
+                self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": "2.9.1"}, cookie=ck)[0], 400)
+                self.assertEqual(self.req("POST", "/api/action", {"action": "rollback", "arg": ""}, cookie=ck)[0], 200)
+                st, body, _ = self.req("GET", "/api/updates", cookie=ck)
+                self.assertEqual((st, body["previous"]), (200, "2.9.2"))
+            finally:
+                os.remove(os.path.join(state, "previous_version"))
+        self.assertEqual(self.req("GET", "/api/updates", cookie=self.login("ola"))[0], 403)
 
 if __name__ == "__main__":
     unittest.main()

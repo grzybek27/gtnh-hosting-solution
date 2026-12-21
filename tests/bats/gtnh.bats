@@ -323,3 +323,39 @@ EOF
   HUGEPAGES=yes GC=zgc jvm_build_args
   [[ " ${JVM_ARGS[*]} " == *" -XX:+UseTransparentHugePages "* ]]
 }
+
+# ----------------------------------------------------------- safe_write ---
+@test "safe_write: replaces a symlink instead of writing through it, leaves no temp files" {
+  mkdir -p "$GTNH_HOME/state"; chmod 2770 "$GTNH_HOME/state"
+  echo keep > "$TMP/outside"
+  ln -s "$TMP/outside" "$GTNH_HOME/state/version"
+  GTNH_USER=$(id -un)
+  printf '2.9.3\n' | safe_write "$GTNH_HOME/state/version"
+  [ "$(cat "$TMP/outside")" = keep ]
+  [ ! -L "$GTNH_HOME/state/version" ]
+  [ "$(cat "$GTNH_HOME/state/version")" = 2.9.3 ]
+  [ "$(stat -c %a "$GTNH_HOME/state/version")" = 660 ]
+  [ -z "$(find "$GTNH_HOME" -name '.gtnh*')" ]
+}
+
+@test "safe_write: refuses when the temp name is taken, keeps the existing file" {
+  mkdir -p "$GTNH_HOME/state"; echo old > "$GTNH_HOME/state/f"
+  echo keep > "$TMP/outside"
+  GTNH_USER=$(id -un)
+  mktemp() { echo "$GTNH_HOME/state/.gtnh.taken"; }
+  ln -s "$TMP/outside" "$GTNH_HOME/state/.gtnh.taken"
+  run safe_write "$GTNH_HOME/state/f" <<<new
+  [ "$status" -ne 0 ]
+  [ "$(cat "$TMP/outside")" = keep ]
+  [ "$(cat "$GTNH_HOME/state/f")" = old ]
+}
+
+@test "set: WEB_PROXY_FROM takes only IP addresses" {
+  conf_validate WEB_PROXY_FROM ""
+  conf_validate WEB_PROXY_FROM "192.168.8.195"
+  conf_validate WEB_PROXY_FROM "192.168.8.195 10.0.0.2,fd00::1"
+  for v in "proxy.example.com" '1.2.3.4;id' "1.2.3.4 \$(id)" "*"; do
+    run conf_validate WEB_PROXY_FROM "$v"
+    [ "$status" -ne 0 ] || { echo "accepted: $v"; return 1; }
+  done
+}

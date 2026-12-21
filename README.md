@@ -264,9 +264,10 @@ Defaults:
 - **Heap (`HEAP=auto`):** container RAM minus headroom for JVM overhead, the OS, backups and the panel (1.5 GB + 1/8 of RAM, or 1/4 of RAM with ZGC), capped at 16 GB. Examples: 8 GB → 5.5 GB, 12 GB → 9 GB (G1), 16 GB → 12 GB (ZGC). `Xms = Xmx`.
 - **JVM arguments (`JVM_MODE`):**
   - `pack` (default): exactly the arguments of the GTNH pack's own start script (`java9args.txt`), only the heap comes from `HEAP`. This is what the GTNH developers test.
-  - `tuned`: the pack's arguments without its GC flags, plus gtnh's tuning: G1 for Minecraft (Aikar-style flags) below a 12 GB heap, generational ZGC above it (`GC=auto`, or `gtnh set GC zgc|g1|shenandoah`), `AlwaysPreTouch`, Compact Object Headers on Java 25+ (roughly 10–20% less heap) and Transparent Huge Pages when the host offers them.
+  - `tuned`: the pack's arguments without its GC flags, plus gtnh's tuning: G1 for Minecraft (Aikar-style flags) below a 12 GB heap, generational ZGC above it (`GC=auto`, or `gtnh set GC zgc|g1|shenandoah`), `AlwaysPreTouch` (only with 16 GB of RAM or more), Compact Object Headers on Java 25+ (roughly 10–20% less heap) and Transparent Huge Pages when the host offers them.
   - `custom`: your own arguments from `overlay/jvm-custom.args`, one per line.
   - Switch with `gtnh set JVM_MODE tuned`. `GC`, `COMPACT_HEADERS` and `HUGEPAGES` only apply in `tuned` mode.
+  - **Which one?** Measured on a 12 GB container (GTNH 2.9.3, Java 25, idle): every mode held 20 TPS at about 1.2–1.6 ms per tick. `pack` used 6–7 GB of RAM and had young-GC pauses of about 110 ms; `tuned` (G1) had no young pauses but, with pre-touch, held about 10 GB. Stay on `pack`; switch to `tuned` if you see GC stutter under load and have 2–3 GB of RAM beyond the heap. Use ZGC on 16 GB or more.
 
 `gtnh jvm` shows the full launch command line. Add your own flags with `gtnh set JVM_EXTRA '…'`.
 

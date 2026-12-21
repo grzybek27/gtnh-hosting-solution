@@ -23,6 +23,7 @@ All notable changes to this project are listed here. Versions follow [semantic v
 - Panel: shows a crashed server that systemd is restarting; a job cut off by a panel restart is reported as interrupted instead of vanishing; API errors follow the panel language; the public client-pack download no longer carries the private token; one Cache-Control header.
 - Installer: the summary no longer says the server is starting when the EULA was declined; `pct exec` hints use the full path; a warning when there is no terminal to ask about the EULA; `bash -c "$(curl …)"` never picks up local files from the current directory.
 - Backups are created 0640 (readable by the panel, not writable by group `gtnh`); `gtnh doctor` says how to fix a small heap.
+- `tuned` JVM mode: `AlwaysPreTouch` only with 16 GB of RAM or more; explicit ZGC keeps 1 GB more headroom; Transparent Huge Pages for ZGC only when shared-memory THP is enabled.
 
 ## [1.0.0-rc.1] - 2026-12-21
 

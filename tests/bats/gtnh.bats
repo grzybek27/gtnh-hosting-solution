@@ -308,3 +308,18 @@ EOF
   run confirm "Dalej?" y </dev/null
   [ "$status" -eq 0 ]
 }
+@test "heap auto: explicit ZGC keeps more headroom than G1 on 12 GB" {
+  [ "$(heap_for 12288 zgc)" = 8192 ]
+  [ "$(heap_for 12288 g1)" = 9216 ]
+}
+@test "jvm tuned: pre-touch only with 16 GB+, ZGC hugepages need shmem THP" {
+  mkdir -p "$SERVER_DIR"; : > "$SERVER_DIR/lwjgl3ify-forgePatches.jar"
+  java_major() { echo 25; }
+  JVM_MODE=tuned HEAP=8G HUGEPAGES=auto COMPACT_HEADERS=no
+  mem_total_mb() { echo 12288; }; GC=g1 jvm_build_args
+  [[ " ${JVM_ARGS[*]} " != *" -XX:+AlwaysPreTouch "* ]]
+  mem_total_mb() { echo 32768; }; GC=g1 jvm_build_args
+  [[ " ${JVM_ARGS[*]} " == *" -XX:+AlwaysPreTouch "* ]]
+  HUGEPAGES=yes GC=zgc jvm_build_args
+  [[ " ${JVM_ARGS[*]} " == *" -XX:+UseTransparentHugePages "* ]]
+}

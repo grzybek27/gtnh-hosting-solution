@@ -343,7 +343,11 @@ heap_mb() {
       h=$(( t - r ))
       # ZGC needs more off-heap headroom
       if [[ $GC == zgc ]] || { [[ $GC == auto ]] && (( h >= 12288 )); }; then
-        r=$(( t / 4 )); (( r < 3072 )) && r=3072; h=$(( t - r ))
+        # explicit zgc: always at least 1 GB more than the G1 reserve (on 12 GB
+        # both came to 3 GB); auto only switches to ZGC on big containers
+        local rz=$(( t / 4 )); (( rz < 3072 )) && rz=3072
+        [[ $GC == zgc ]] && (( rz < r + 1024 )) && rz=$(( r + 1024 ))
+        h=$(( t - rz ))
       fi
       (( h > cap )) && h=$cap
       (( h < 4096 )) && h=4096
@@ -424,28 +428,33 @@ jvm_build_args() {
   fi
 
   JVM_ARGS+=("-Xms${heap}M" "-Xmx${heap}M")
+  # Pre-touching commits the whole heap at start: only with room to spare
+  # (on 12 GB it left ~2 GB for the OS, backups and the panel).
+  local -a pt=(); (( $(mem_total_mb) >= 16384 )) && pt=(-XX:+AlwaysPreTouch)
   case $gc in
     g1)
       local nsp=30 nmx=40 reg=8M res=20 ihop=15
       (( heap >= 12288 )) && { nsp=40; nmx=50; reg=16M; res=15; ihop=20; }
       JVM_ARGS+=(-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200
-        -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch
+        -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC "${pt[@]}"
         "-XX:G1NewSizePercent=$nsp" "-XX:G1MaxNewSizePercent=$nmx" "-XX:G1HeapRegionSize=$reg"
         "-XX:G1ReservePercent=$res" -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4
         "-XX:InitiatingHeapOccupancyPercent=$ihop" -XX:G1MixedGCLiveThresholdPercent=90
         -XX:SurvivorRatio=32 -XX:MaxTenuringThreshold=1) ;;
     zgc)
-      JVM_ARGS+=(-XX:+UseZGC -XX:+AlwaysPreTouch -XX:+DisableExplicitGC)
+      JVM_ARGS+=(-XX:+UseZGC "${pt[@]}" -XX:+DisableExplicitGC)
       (( jmaj >= 21 && jmaj < 23 )) && JVM_ARGS+=(-XX:+ZGenerational) ;;
     shenandoah)
-      JVM_ARGS+=(-XX:+UseShenandoahGC -XX:+AlwaysPreTouch -XX:+DisableExplicitGC)
+      JVM_ARGS+=(-XX:+UseShenandoahGC "${pt[@]}" -XX:+DisableExplicitGC)
       (( jmaj >= 25 )) && JVM_ARGS+=(-XX:ShenandoahGCMode=generational) ;;
     pack) ;;
     *) die "$(_t 'Unknown GC: %s' "$gc")" ;;
   esac
   JVM_ARGS+=(-XX:+PerfDisableSharedMem)
 
-  if [[ $HUGEPAGES == yes ]] || { [[ $HUGEPAGES == auto ]] && grep -qE '\[(madvise|always)\]' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null; }; then
+  # ZGC keeps its heap in shared memory: THP there needs shmem_enabled too
+  local thp_file=enabled; [[ $gc == zgc ]] && thp_file=shmem_enabled
+  if [[ $HUGEPAGES == yes ]] || { [[ $HUGEPAGES == auto ]] && grep -qE '\[(madvise|always|within_size|advise)\]' "/sys/kernel/mm/transparent_hugepage/$thp_file" 2>/dev/null; }; then
     JVM_ARGS+=(-XX:+UseTransparentHugePages)
   fi
   if [[ $COMPACT_HEADERS == yes ]] || { [[ $COMPACT_HEADERS == auto ]] && (( jmaj >= 25 )); }; then

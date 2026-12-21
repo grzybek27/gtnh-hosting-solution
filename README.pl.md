@@ -38,6 +38,10 @@ Panel w wersji angielskiej (język przełączasz w panelu bocznym).
 | **Aktualizacje** | **Backupy** |
 | ![Aktualizacje](docs/img/updates.png) | ![Backupy](docs/img/backups.png) |
 
+**Na telefonie**: wszystkie strony działają od 360 px, a panel instaluje się jak aplikacja (PWA).
+
+![Panel na telefonie: przegląd, konsola i menu](docs/img/mobile.png)
+
 Więcej w [docs/img](docs/img): konfiguracja, pliki, system, użytkownicy i strona logowania.
 
 ## Jak to działa

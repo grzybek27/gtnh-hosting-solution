@@ -446,9 +446,9 @@ class EndToEndTests(unittest.TestCase):
         reset_auth()
         make_users(admin="admin", kuba="operator", ola="viewer")
 
-    def req(self, method, path, body=None, cookie=None, xgtnh=True):
+    def req(self, method, path, body=None, cookie=None, xgtnh=True, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        h = {}
+        h = dict(headers or {})
         if xgtnh:
             h["X-GTNH"] = "1"
         if cookie:
@@ -478,6 +478,24 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((st, body["user"], body["role"]), (200, "ola", "viewer"))
         self.assertEqual(self.req("POST", "/api/logout", {}, cookie=ck)[0], 200)
         self.assertEqual(self.req("GET", "/api/me", cookie=ck)[0], 401)
+
+    def test_proxy_untrusted_banner(self):
+        ck = self.login("admin")
+        fwd = {"X-Forwarded-For": "203.0.113.7, evil<script>", "X-Forwarded-Proto": "https"}
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}):
+            self.assertIsNone(self.req("GET", "/api/me", cookie=ck)[1]["proxy_untrusted"])  # bez nagłówków
+            st, body, _ = self.req("GET", "/api/me", cookie=ck, headers=fwd)
+            self.assertEqual((st, body["proxy_untrusted"]), (200, "127.0.0.1"))  # IP z gniazda
+            self.assertNotIn("203.0.113.7", json.dumps(body))  # bez echa nagłówków
+            st, body, _ = self.req("GET", "/api/me", cookie=ck, headers={"X-Forwarded-Proto": "https"})
+            self.assertEqual(body["proxy_untrusted"], "127.0.0.1")
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "10.0.0.1"}):
+            self.assertEqual(self.req("GET", "/api/me", cookie=ck, headers=fwd)[1]["proxy_untrusted"], "127.0.0.1")
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "yes", "WEB_PROXY_FROM": "127.0.0.1"}):
+            self.assertIsNone(self.req("GET", "/api/me", cookie=ck, headers=fwd)[1]["proxy_untrusted"])
+        with mock.patch.dict(web.CONF, {"WEB_TRUST_PROXY": "no", "WEB_PROXY_FROM": ""}):
+            ck = self.login("kuba")
+            self.assertNotIn("proxy_untrusted", self.req("GET", "/api/me", cookie=ck, headers=fwd)[1])
 
     def test_unauthenticated(self):
         self.assertEqual(self.req("GET", "/api/me")[0], 401)

@@ -2408,8 +2408,18 @@ class Handler(BaseHTTPRequestHandler):
         tok = new_session(self.user, users[self.user]["pw_changed"])
         return self._send(200, {"ok": True}, extra={"Set-Cookie": self._cookie(tok, SESSION_TTL)})
 
+    def proxy_untrusted(self):
+        """IP nadawcy (z gniazda), gdy żądanie niesie X-Forwarded-For/Proto, a nadawca nie jest zaufanym
+        proxy: panel widzi wtedy IP proxy zamiast klientów. Wartości nagłówków nigdy nie wracają do klienta."""
+        if not (self.headers.get("X-Forwarded-For") or self.headers.get("X-Forwarded-Proto")):
+            return None
+        return None if self._peer_trusted() else self.client_address[0]
+
     def api_get_me(self, q):
-        return self._send(200, {"ok": True, "user": self.user, "role": self.role})
+        me = {"ok": True, "user": self.user, "role": self.role}
+        if self.role == "admin":
+            me["proxy_untrusted"] = self.proxy_untrusted()
+        return self._send(200, me)
 
     # --- użytkownicy (admin)
     def api_get_users(self, q):

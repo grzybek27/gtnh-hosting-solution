@@ -190,6 +190,7 @@ MSG_EN = {
     'to nie jest config manualny': 'this is not a manual config',
     'to ostatni administrator': 'this is the last administrator',
     'trwa inna operacja': 'another operation is running',
+    'trwa budowanie paczki, spróbuj po jego zakończeniu': 'the client pack is being built, try again when it finishes',
     'za duże żądanie': 'request too large',
     'za dużo zapytań': 'too many requests',
     'zaloguj się': 'log in',
@@ -1303,6 +1304,48 @@ def prism_fingerprint(s, ver):
     return h.hexdigest()[:16]
 
 
+PRISM_GEN = re.compile(r"^g\d{10,20}$")
+
+
+def prism_out(m, *parts):
+    """Plik budowy: out/<gen>/… (każda budowa w swoim katalogu, przełączenie = jeden zapis build.json);
+    buildy sprzed generacji leżą wprost w out/."""
+    g = (m or {}).get("gen")
+    return prism_path("out", g, *parts) if g else prism_path("out", *parts)
+
+
+def prism_gc(keep, legacy=False):
+    """Usuwa z out/ wszystko poza build.json i generacjami z keep (resztki przerwanych budów,
+    starsze generacje). legacy=True: zostawia też układ sprzed generacji (files/, *.toml, *.zip)."""
+    out = prism_path("out")
+    try:
+        names = os.listdir(out)
+    except OSError:
+        return
+    for n in names:
+        if n == "build.json" or n in keep:
+            continue
+        if legacy and (n in ("files", "index.toml", "pack.toml") or (n.endswith(".zip") and not n.startswith("."))):
+            continue
+        p = os.path.join(out, n)
+        try:
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            else:
+                os.remove(p)
+        except OSError:
+            pass
+
+
+def prism_recover():
+    """Start panelu: sprząta po budowie przerwanej restartem (files.new, .boot*.zip, niedokończona generacja)."""
+    if not os.path.exists(prism_path("out", "build.json")):
+        return prism_gc(set())
+    m = prism_meta()
+    if m:                    # build.json nieczytelny: nic nie ruszamy
+        prism_gc({m["gen"]} if m.get("gen") else set(), legacy=not m.get("gen"))
+
+
 def prism_meta():
     """build.json z ostatniej budowy (z mapą plików), cache po mtime."""
     p = prism_path("out", "build.json")
@@ -1315,9 +1358,10 @@ def prism_meta():
             m = json.loads(read(p, "{}"))
         except ValueError:
             m = None
-        _PRISM_META.update(mt=mt, m=m if isinstance(m, dict) and m.get("file") else None)
+        ok = isinstance(m, dict) and m.get("file") and ("gen" not in m or PRISM_GEN.match(str(m["gen"])))
+        _PRISM_META.update(mt=mt, m=m if ok else None)
     m = _PRISM_META["m"]
-    return m if m and os.path.isfile(prism_path("out", m["file"])) else None
+    return m if m and os.path.isfile(prism_out(m, m["file"])) else None
 
 
 def nbt_str(s):
@@ -1443,9 +1487,19 @@ def prism_build(log, host=""):
     boot_name = re.sub(r"\s+", "_", top_name) + ".zip"
     out = prism_path("out")
     os.makedirs(out, exist_ok=True)
-    snap = os.path.join(out, "files.new")
-    shutil.rmtree(snap, ignore_errors=True)
+    gen = f"g{time.time_ns() // 1000000}"
+    gdir = os.path.join(out, gen)
+    snap = os.path.join(gdir, "files")
     os.makedirs(snap)
+    try:
+        return _prism_build_gen(log, s, ver, fp, e, src, jar, files, extra_keys, top_name, boot_name, out, gen, gdir, snap)
+    except BaseException:
+        shutil.rmtree(gdir, ignore_errors=True)   # nieudana budowa nie zostawia śmieci; stara dalej serwowana
+        raise
+
+
+def _prism_build_gen(log, s, ver, fp, e, src, jar, files, extra_keys, top_name, boot_name, out, gen, gdir, snap):
+    import zipfile
     log(f"› Indeks packwiz dla „{e['name']}” (GTNH {ver}, Java {e['java']}+)")
     fmap, idx, replaced, boot = {}, [], [], {}
     total = 0
@@ -1514,7 +1568,8 @@ def prism_build(log, host=""):
         # Publiczny nigdy nie zawiera tokenu, a przełączenie „publiczne” nie wymaga przebudowy.
         with open(jar, "rb") as f:
             jar_data = f.read()
-        tmp, tmp_pub, bh = os.path.join(out, ".boot.zip"), os.path.join(out, ".boot-public.zip"), hashlib.sha256()
+        pub_name = "public-" + boot_name
+        tmp, tmp_pub, bh = os.path.join(gdir, boot_name), os.path.join(gdir, pub_name), hashlib.sha256()
         for dst, pub in ((tmp, False), (tmp_pub, True)):
             ev = {**e, "public": pub}
             with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as o:
@@ -1527,29 +1582,17 @@ def prism_build(log, host=""):
                         bh.update(rel.encode() + b"\0" + data)
                 o.writestr(f"{top_name}/.minecraft/{PACKWIZ_JAR}", jar_data)
         bh.update(jar_data)
-        pub_name = "public-" + boot_name
+    write_atomic(os.path.join(gdir, "index.toml"), index)
+    write_atomic(os.path.join(gdir, "pack.toml"), pack)
 
+    # Przełączenie: jeden atomowy zapis build.json. Restart w dowolnym momencie zostawia albo starą,
+    # albo nową budowę w całości; resztki sprząta prism_recover() przy starcie.
     with PRISM_LOCK:
         old = prism_meta()
-        write_atomic(os.path.join(out, "index.toml"), index)
-        write_atomic(os.path.join(out, "pack.toml"), pack)
-        shutil.rmtree(os.path.join(out, "files.old"), ignore_errors=True)
-        if os.path.isdir(os.path.join(out, "files")):
-            os.replace(os.path.join(out, "files"), os.path.join(out, "files.old"))
-        os.replace(snap, os.path.join(out, "files"))
-        shutil.rmtree(os.path.join(out, "files.old"), ignore_errors=True)
-        os.replace(tmp, os.path.join(out, boot_name))
-        os.replace(tmp_pub, os.path.join(out, pub_name))
-        for f in ((old or {}).get("file"), (old or {}).get("public_file")):
-            if f and f not in (boot_name, pub_name):
-                try:
-                    os.remove(os.path.join(out, f))
-                except OSError:
-                    pass
         boot_fp = bh.hexdigest()[:16]
         changed = int(time.time()) if not old or old.get("boot_fp") != boot_fp else old.get("boot_changed", 0)
-        meta = {"file": boot_name, "public_file": pub_name,
-                "size": os.path.getsize(os.path.join(out, boot_name)), "version": ver,
+        meta = {"gen": gen, "file": boot_name, "public_file": pub_name,
+                "size": os.path.getsize(os.path.join(gdir, boot_name)), "version": ver,
                 "java": e["java"], "built": int(time.time()), "fingerprint": fp, "boot_fp": boot_fp,
                 "boot_changed": changed, "name": e["name"], "addr": e["server_addr"], "pack_url": pack_url(e),
                 "base": e["base_url"],
@@ -1557,6 +1600,8 @@ def prism_build(log, host=""):
                 "extras": sorted(files), "map": fmap}
         write_atomic(os.path.join(out, "build.json"), json.dumps(meta, ensure_ascii=False))
         _PRISM_ZIP.clear()
+    # Poprzednia generacja zostaje do następnej budowy: gracze w trakcie synchronizacji ją dokończą.
+    prism_gc({gen, (old or {}).get("gen")}, legacy=bool(old) and not old.get("gen"))
     prism_cleanup_cache(src)
     log(f"✔ Gotowe: {len(idx)} plików ({total >> 20} MB) do synchronizacji, instancja startowa {boot_name}.")
     if changed == meta["built"] and old:
@@ -1586,7 +1631,7 @@ def prism_member(meta, rel):
         return None
     kind, ref, size = ent
     if kind == "f":
-        return size, open(os.path.join(prism_path("out", "files"), *ref.split("/")), "rb")
+        return size, open(os.path.join(prism_out(meta, "files"), *ref.split("/")), "rb")
     with PRISM_LOCK:
         z = _PRISM_ZIP.get(meta["zip"])
         if z is None:
@@ -1794,7 +1839,7 @@ class Job:
                 self.log(f"✘ {e}")
                 rc = 1
             with self.lock:
-                self.rc, self.running = rc, False
+                self.rc, self.running, self.ended = rc, False, time.time()
             return
         try:
             p = subprocess.Popen(gtnh_argv(*args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1810,7 +1855,7 @@ class Job:
                 self.output.append(str(e))
             rc = 1
         with self.lock:
-            self.rc, self.running = rc, False
+            self.rc, self.running, self.ended = rc, False, time.time()
 
     def summary(self, tail=800):
         with self.lock:
@@ -2725,6 +2770,8 @@ class Handler(BaseHTTPRequestHandler):
             prism_save(prism_validate(d.get("settings") if isinstance(d.get("settings"), dict) else {},
                                       prism_settings()))
         elif op == "token":  # unieważnia stary link: gracze muszą zaimportować instancję ponownie
+            if JOB.running and JOB.name in ("prism", "prism-auto"):
+                raise ApiError(409, "trwa budowanie paczki, spróbuj po jego zakończeniu")
             s = prism_settings()
             s["token"] = secrets.token_urlsafe(24)
             prism_save(s)
@@ -2763,7 +2810,7 @@ class Handler(BaseHTTPRequestHandler):
         if not m:
             raise ApiError(404, "instancja nie jest zbudowana")
         f = m.get("public_file") if prism_settings()["public"] else None
-        return self._file(prism_path("out", f or m["file"]), m["file"])
+        return self._file(prism_out(m, f or m["file"]), m["file"])
 
     def prism_public(self, path):
         """Bez logowania, tylko odczyt: zip startowy, pack.toml, index.toml i pliki z indeksu.
@@ -2793,11 +2840,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "nie ma takiej strony"})
             rel = unquote(parts[3])
         if rel in ("pack.toml", "index.toml"):
-            body = read(prism_path("out", rel)).encode()
+            body = read(prism_out(m, rel)).encode()
             return self._send(200, body, "application/toml; charset=utf-8", {"Cache-Control": "no-cache"})
         if rel == m["file"]:
             audit("-", None, ip, "prism-download", rel, True)
-            return self._file(prism_path("out", m["public_file"] if path.startswith("/client/") else rel), rel)
+            return self._file(prism_out(m, m["public_file"] if path.startswith("/client/") else rel), rel)
         hit = prism_member(m, rel)
         if not hit:
             return self._send(404, {"error": "nie ma takiego pliku"})
@@ -3068,6 +3115,7 @@ def main():
         init_users()
     load_sessions()
     JOB.load()
+    prism_recover()
     if not load_users():
         print(f"Brak kont w {USERS_FILE} — utwórz: gtnh web user add <login> --role admin", flush=True)
     threading.Thread(target=METRICS.loop, daemon=True).start()

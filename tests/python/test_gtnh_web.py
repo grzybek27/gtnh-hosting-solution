@@ -666,10 +666,10 @@ class PrismTests(unittest.TestCase):
         self.assertIn("config/with space.cfg", m)
         self.assertEqual(self.meta["replaced"], [["journeymap-1.7.10-5.2.10-fairplay.jar",
                                                   "journeymap-1.7.10-5.2.33-unlimited.jar"]])
-        idx = read_text(web.prism_path("out", "index.toml"))
+        idx = read_text(web.prism_out(web.prism_meta(), "index.toml"))
         self.assertIn('file = "servers.dat"\nhash = ', idx)
         self.assertRegex(idx, r'file = "servers.dat"\nhash = "[0-9a-f]{64}"\npreserve = true')
-        pack = read_text(web.prism_path("out", "pack.toml"))
+        pack = read_text(web.prism_out(web.prism_meta(), "pack.toml"))
         self.assertIn(hashlib.sha256(idx.encode()).hexdigest(), pack)
         self.assertIn('forge = "10.13.4.1614"', pack)
 
@@ -678,7 +678,7 @@ class PrismTests(unittest.TestCase):
 
     def test_bootstrap_zip(self):
         import zipfile
-        with zipfile.ZipFile(web.prism_path("out", self.meta["file"])) as z:
+        with zipfile.ZipFile(web.prism_out(self.meta, self.meta["file"])) as z:
             names = z.namelist()
             cfg = z.read("Test Pack/instance.cfg").decode()
         self.assertIn("Test Pack/.minecraft/packwiz-installer-bootstrap.jar", names)
@@ -803,6 +803,130 @@ class PrismTests(unittest.TestCase):
         self.assertTrue(web.prism_meta().get("public_file"))
         self.assertEqual(web.prism_meta()["base"], "http://mc.example:8080")   # adres z poprzedniej budowy
 
+    # --- wyścigi auto-budowy (C)
+    def _out(self):
+        return sorted(os.listdir(web.prism_path("out")))
+
+    def test_build_switches_generation_atomically(self):
+        g1 = self.meta["gen"]
+        self.assertTrue(web.PRISM_GEN.match(g1))
+        self.assertEqual(self._out(), ["build.json", g1])
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        g2 = web.prism_meta()["gen"]
+        self.assertNotEqual(g1, g2)
+        self.assertEqual(self._out(), sorted(["build.json", g1, g2]))   # poprzednia zostaje dla trwających synchronizacji
+        st, body = self.get(f"/prism/{self.tok}/index.toml")
+        self.assertEqual(body.decode(), read_text(web.prism_out(web.prism_meta(), "index.toml")))
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        self.assertNotIn(g1, self._out())                                 # starsze sprzątnięte
+
+    def test_failed_build_keeps_old_pack(self):
+        g1 = self.meta["gen"]
+        with mock.patch.object(web, "servers_dat", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                web.prism_build(self.log.append)
+        self.assertEqual(self._out(), ["build.json", g1])                 # bez połówki nowej budowy
+        self.assertEqual(web.prism_meta()["gen"], g1)
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+
+    def test_restart_mid_build_leftovers_are_recovered(self):
+        """Restart panelu w trakcie budowy: niedokończona generacja i resztki starego układu znikają,
+        bieżąca budowa jest nietknięta i dalej serwowana."""
+        g1, out = self.meta["gen"], web.prism_path("out")
+        for d in ("g99999999999/files/mods", "files.new/mods"):
+            os.makedirs(os.path.join(out, d))
+        for f in (".boot.zip", ".boot-public.zip"):
+            open(os.path.join(out, f), "wb").close()
+        web.prism_recover()
+        self.assertEqual(self._out(), ["build.json", g1])
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+        web.write_atomic(os.path.join(out, "build.json"), "{nie json")
+        os.makedirs(os.path.join(out, "g99999999999"))
+        web.prism_recover()                                               # nieczytelny build.json: nic nie ruszamy
+        self.assertIn(g1, self._out())
+
+    def test_legacy_layout_still_served_then_migrated(self):
+        """Build sprzed generacji (pliki wprost w out/) działa do pierwszej przebudowy i jedną dłużej."""
+        out, m = web.prism_path("out"), dict(self.meta)
+        g1 = m.pop("gen")
+        for n in os.listdir(os.path.join(out, g1)):
+            os.replace(os.path.join(out, g1, n), os.path.join(out, n))
+        os.rmdir(os.path.join(out, g1))
+        web.write_atomic(os.path.join(out, "build.json"), json.dumps(m))
+        web.prism_recover()
+        self.assertIn("files", self._out())
+        self.assertEqual(self.get(f"/prism/{self.tok}/mods/zoom-2.0.jar"), (200, b"ZOOM"))
+        self.assertEqual(self.get(f"/prism/{self.tok}/{m['file']}")[0], 200)
+        web.prism_build(self.log.append)
+        self.assertIn("files", self._out())                               # poprzednia (stara) zostaje
+        time.sleep(0.01)
+        web.prism_build(self.log.append)
+        self.assertEqual([n for n in self._out() if not n.startswith("g")], ["build.json"])
+
+    def test_job_end_time_set_with_running_false(self):
+        web.JOB.ended = 0
+        self.assertTrue(web.JOB.start("t", "t", lambda log: None))
+        for _ in range(100):
+            with web.JOB.lock:
+                if not web.JOB.running:
+                    self.assertGreater(web.JOB.ended, 0)            # auto-budowa od razu widzi „świeżo skończone”
+                    break
+            time.sleep(0.01)
+        self.assertEqual(self._auto(), None)              # nic do zrobienia, ale nie przez brak ended
+        self._set_version("9.9.10")
+        self.assertEqual(self._auto(), "wait")
+
+    def test_manual_build_and_token_blocked_during_auto_build(self):
+        ck = None
+        make_users(admin="admin")
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/api/login", json.dumps({"username": "admin", "password": "admin-password-123"}),
+                  {"X-GTNH": "1", "Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        ck = r.getheader("Set-Cookie").split(";")[0]
+        c.close()
+
+        def post(body):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request("POST", "/api/prism", json.dumps(body), {"X-GTNH": "1", "Cookie": ck, "Content-Type": "application/json"})
+            r = c.getresponse()
+            out = r.status, json.loads(r.read() or b"{}")
+            c.close()
+            return out
+        gate = threading.Event()
+        self.assertTrue(web.JOB.start("prism-auto", "Automatyczna budowa paczki klienta", lambda log: gate.wait(5)))
+        try:
+            self.assertEqual(post({"op": "build"})[0], 409)              # „Zbuduj teraz” w trakcie auto-budowy
+            st, body = post({"op": "token"})
+            self.assertEqual(st, 409)                                     # zip startowy miałby stary token
+            self.assertEqual(web.prism_settings()["token"], self.tok)
+        finally:
+            gate.set()
+            for _ in range(100):
+                if not web.JOB.running:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(post({"op": "token"})[0], 200)
+
+    def test_version_change_during_build_rebuilds_later(self):
+        """gtnh update (CLI/timer) w trakcie auto-budowy: paczka ma wersję ze startu, kolejny tick buduje nową."""
+        real = web.prism_fetch
+
+        def fetch(ver, java, log):
+            r = real(ver, java, log)
+            self._set_version("9.9.10")                              # aktualizacja wskakuje w połowie budowy
+            return r
+        with mock.patch.object(web, "prism_fetch", fetch):
+            web.prism_build(self.log.append)
+        self.assertEqual(web.prism_meta()["version"], self.VER)
+        web.JOB.ended = 0
+        self._set_version("9.9.10")
+        self.assertEqual(self._auto(), ("version", "9.9.10|version"))
+
     def test_defaults_from_public_origin(self):
         d = web.prism_defaults("https://panel.example.pl")
         self.assertEqual((d["base_url"], d["server_addr"]), ("https://panel.example.pl", "panel.example.pl"))
@@ -815,7 +939,7 @@ class PrismTests(unittest.TestCase):
         st, body = self.get(f"/prism/{self.tok}/pack.toml")
         self.assertEqual(st, 200)
         self.assertIn(b"packwiz:1.1.0", body)
-        idx = read_text(web.prism_path("out", "index.toml"))
+        idx = read_text(web.prism_out(web.prism_meta(), "index.toml"))
         for rel, data in (("mods/gregtech-5.09.51.jar", b"GT"), ("config/with%20space.cfg", b"b=2\n"),
                           ("mods/zoom-2.0.jar", b"ZOOM")):
             st, body = self.get(f"/prism/{self.tok}/{rel}")

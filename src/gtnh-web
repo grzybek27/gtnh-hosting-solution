@@ -777,7 +777,7 @@ def props_save(changes):
 
 
 def autoupdate_info():
-    """Nocna aktualizacja (gtnh-update.timer → gtnh _autoupdate): harmonogram, ostatni wynik, wycofana wersja."""
+    """Automatyczna aktualizacja wg harmonogramu (gtnh-update.timer → gtnh _autoupdate): harmonogram, ostatni wynik, wycofana wersja."""
     info = timer_info("update")
     sh = systemd_show("gtnh-update.service", "Result", "ExecMainStatus", "ExecMainExitTimestamp", "ActiveState")
     ts = sh.get("ExecMainExitTimestamp", "")

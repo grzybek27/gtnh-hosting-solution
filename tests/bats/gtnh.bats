@@ -359,3 +359,15 @@ EOF
     [ "$status" -ne 0 ] || { echo "accepted: $v"; return 1; }
   done
 }
+
+@test "fix_perms: panel data dirs belong to the panel user, symlinks are skipped" {
+  [ "$EUID" -eq 0 ] || skip "needs root"
+  id gtnh-web >/dev/null 2>&1 || skip "needs the gtnh-web user"
+  WEB_USER=gtnh-web; GTNH_USER=$(id -gn gtnh-web)
+  mkdir -p "$STATE" "$TMP/elsewhere"
+  ln -s "$TMP/elsewhere" "$STATE/players"
+  fix_perms
+  [ "$(stat -c '%U %a' "$STATE/metrics")" = "gtnh-web 2770" ]
+  [ -L "$STATE/players" ]
+  [ "$(stat -c %U "$TMP/elsewhere")" = root ]
+}

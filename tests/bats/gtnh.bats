@@ -349,3 +349,13 @@ EOF
   [ "$(cat "$TMP/outside")" = keep ]
   [ "$(cat "$GTNH_HOME/state/f")" = old ]
 }
+
+@test "set: WEB_PROXY_FROM takes only IP addresses" {
+  conf_validate WEB_PROXY_FROM ""
+  conf_validate WEB_PROXY_FROM "192.168.8.195"
+  conf_validate WEB_PROXY_FROM "192.168.8.195 10.0.0.2,fd00::1"
+  for v in "proxy.example.com" '1.2.3.4;id' "1.2.3.4 \$(id)" "*"; do
+    run conf_validate WEB_PROXY_FROM "$v"
+    [ "$status" -ne 0 ] || { echo "accepted: $v"; return 1; }
+  done
+}

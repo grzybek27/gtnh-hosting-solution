@@ -51,6 +51,7 @@ refused() { ARGS=("$@"); ARGV=("$@"); run validate; [ "$status" -eq 64 ] || { ec
 
 @test "set: only whitelisted keys, single-line values" {
   allowed set HEAP 10G
+  allowed set WEB_TRUST_PROXY yes; allowed set WEB_PROXY_FROM '192.168.8.195 10.0.0.2'; allowed set WEB_PROXY_FROM ''
   allowed set JVM_EXTRA ''
   allowed set JVM_EXTRA '-XX:+UseLargePages -Dfoo=bar'
   allowed set WEB_PORT 8080

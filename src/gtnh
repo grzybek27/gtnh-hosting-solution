@@ -2193,6 +2193,7 @@ setup_web_user() {
   install -d -o "$WEB_USER" -g "$GTNH_USER" -m 0700 "$(dirname "$WEB_USERS")"
   install -d -o root -g "$GTNH_USER" -m 2770 "$STATE/upload"
   install -d -o "$WEB_USER" -g "$GTNH_USER" -m 2770 "$STATE/prism"   # Prism client pack: cache, build, settings
+  install -d -o "$WEB_USER" -g "$GTNH_USER" -m 2770 "$STATE/metrics" "$STATE/players"   # panel: TPS/RAM history, player sessions
   install -d -o "$GTNH_USER" -g "$GTNH_USER" -m 2770 "$BACKUP_DIR"   # dashboard admins may delete backups
   install -d -o root -g root -m 0755 "$HOOKS_DIR"
   if [[ -f /etc/gtnh/jvm-custom.args && ! -e $OVERLAY/jvm-custom.args ]]; then
@@ -2218,9 +2219,14 @@ fix_perms() {
     chmod -R u+rwX,g+rwX,o-rwx "$d"
     find "$d" -type d -exec chmod g+s {} +
   done
-  # the panel owns the Prism client pack (build_instance chowns all of state/)
-  if [[ -d $STATE/prism ]] && id "$WEB_USER" >/dev/null 2>&1; then
-    chown -R "$WEB_USER:$GTNH_USER" "$STATE/prism"; chmod -R u+rwX,g+rwX,o-rwx "$STATE/prism"
+  # the panel owns its data under state/ (build_instance chowns all of state/)
+  if id "$WEB_USER" >/dev/null 2>&1; then
+    for d in prism metrics players; do
+      [[ -L $STATE/$d ]] && continue
+      [[ $d == prism ]] || install -d -o "$WEB_USER" -g "$GTNH_USER" -m 2770 "$STATE/$d"
+      [[ -d $STATE/$d ]] || continue
+      chown -R "$WEB_USER:$GTNH_USER" "$STATE/$d"; chmod -R u+rwX,g+rwX,o-rwx "$STATE/$d"
+    done
   fi
   # panel uploads pass through here: root keeps the directory, the group may only add files
   if [[ -d $STATE/upload && ! -L $STATE/upload ]]; then

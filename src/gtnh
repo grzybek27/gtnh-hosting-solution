@@ -168,6 +168,15 @@ state_get() {
 }
 state_set() { printf '%s\n' "$2" | safe_write "$STATE/$1"; }
 
+# Update history for the panel: TAB-separated epoch, from, to, result
+# (ok|fail|rollback), mode (manual|auto); newest last, at most 50 lines.
+UPDATE_MODE=manual
+history_add() {
+  local h=$STATE/update-history
+  { [[ -f $h && ! -L $h ]] && tail -n 49 "$h"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "${1:--}" "${2:--}" "$3" "$UPDATE_MODE"; } | safe_write "$h"
+}
+
 # --------------------------------------------------------------- service ----
 svc_state() { systemctl show -p ActiveState --value "$UNIT" 2>/dev/null || echo unknown; }
 main_pid() { systemctl show -p MainPID --value "$UNIT" 2>/dev/null || echo 0; }
@@ -1122,11 +1131,12 @@ migrate_world_once() {
 
 cmd_update() {
   need_root
-  local target="" force=0 nostart=0 dry=0 stepwise=auto
+  local target="" force=0 nostart=0 dry=0 stepwise=auto reinstall=0
   while (( $# )); do
     case $1 in
       -y|--yes) ASSUME_YES=1 ;;
       --force) force=1 ;;
+      --reinstall) reinstall=1 ;;   # same version again; never a downgrade (that needs --force)
       --no-start) nostart=1 ;;
       --dry-run|-n) dry=1 ;;
       --no-steps) stepwise=no ;;
@@ -1137,7 +1147,7 @@ cmd_update() {
   local cur; cur=$(state_get version || true)
   resolve_target "$target"
   local final=$T_VER
-  if [[ $final == "$cur" && $force == 0 ]]; then ok "$(_t 'GTNH %s is already installed.' "$cur")"; return 0; fi
+  if [[ $final == "$cur" && $force == 0 && $reinstall == 0 ]]; then ok "$(_t 'GTNH %s is already installed.' "$cur")"; return 0; fi
   [[ $final == *-* ]] && warn "$(_t 'GTNH %s is a test release (beta/RC): expect bugs. An update backup is made first; gtnh rollback returns to the previous version with its world.' "$final")"
 
   local -a steps=()
@@ -1206,6 +1216,7 @@ cmd_update() {
   fi
   prune_releases
   rm -f "$STATE/autoupdate-failed"   # an admin (or the night run) has taken over
+  [[ -n $cur ]] && history_add "$cur" "$final" ok
   ok "$(_t 'GTNH %s installed.' "${cur:+$cur → }$final")"
   if (( ! nostart )) && { (( was )) || [[ -z $cur ]]; }; then server_start; fi
   return 0
@@ -1220,7 +1231,9 @@ cmd_rollback() {
   [[ -n $f ]] || die "$(_t 'No pre-update backup for version %s — rollback undoes only the latest update (gtnh backup list).' "$prev")"
   warn "$(_t 'Rolling back to %s restores the world from backup %s — progress since the update will be lost.' "$prev" "$f")"
   local cur; cur=$(state_get version || true)
-  backup_restore "$f" && state_set previous_version "$cur"
+  backup_restore "$f" || return 1
+  state_set previous_version "$cur"
+  history_add "$cur" "$prev" rollback
 }
 
 # Unattended update (gtnh-update.timer, `gtnh schedule update`): only updates
@@ -1249,12 +1262,14 @@ cmd__autoupdate() {
   fi
   info "$(_t 'Automatic update: GTNH %s → %s' "$cur" "$final")"
   t0=$(date +%s)
+  UPDATE_MODE=auto
   if ( ASSUME_YES=1; cmd_update --no-start "$final" ) && ( server_start wait ); then
     rm -f "$STATE/autoupdate-failed"
     ok "$(_t 'Automatic update finished: GTNH %s is running.' "$final")"
     return 0
   fi
   warn "$(_t 'Automatic update to %s failed.' "$final")"
+  history_add "$cur" "$final" fail
   # Roll back only if this run got as far as replacing the server: the backup
   # it made is newer than the start of this run.
   local b
@@ -2295,7 +2310,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   logs [-f | -n N | --file]
 
   check                        sprawdź aktualizacje (GTNH, Java, gtnh)
-  update [wersja|beta|URL|plik.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
+  update [wersja|beta|URL|plik.zip] [-y] [--dry-run] [--no-start] [--reinstall] [--force] [--no-steps]
   rollback                     wróć do poprzedniej wersji (+ świat sprzed aktualizacji)
   rebuild                      złóż serwer ponownie (zastosuj overlay)
 
@@ -2326,7 +2341,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   logs [-f | -n N | --file]
 
   check                        check for updates (GTNH, Java, gtnh)
-  update [version|beta|URL|file.zip] [-y] [--dry-run] [--no-start] [--force] [--no-steps]
+  update [version|beta|URL|file.zip] [-y] [--dry-run] [--no-start] [--reinstall] [--force] [--no-steps]
   rollback                     return to the previous version (+ the pre-update world)
   rebuild                      rebuild the server (apply overlay)
 

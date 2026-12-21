@@ -85,9 +85,14 @@ validate() {
     -y)
       (( n >= 2 )) || refuse "bad call"
       case ${a[1]} in
-        rebuild|cleanup) nargs 2 ;;
+        rebuild|cleanup|rollback) nargs 2 ;;
         update)
-          (( n == 2 )) || { nargs 3; [[ ${a[2]} =~ $RE_VERSION ]] || refuse "bad version"; } ;;
+          case $n in
+            2) ;;
+            3) [[ ${a[2]} == --reinstall || ${a[2]} =~ $RE_VERSION ]] || refuse "bad version" ;;
+            4) [[ ${a[2]} == --reinstall && ${a[3]} =~ $RE_VERSION ]] || refuse "bad version" ;;
+            *) refuse "bad update call" ;;
+          esac ;;
         backup)
           nargs 4; [[ ${a[2]} == restore && ${a[3]} =~ $RE_BACKUP ]] || refuse "bad backup name" ;;
         *) refuse "command not allowed" ;;

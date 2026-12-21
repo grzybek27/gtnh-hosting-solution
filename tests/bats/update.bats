@@ -243,3 +243,34 @@ au_setup() {
   run cmd__autoupdate
   [ "$status" -eq 0 ]; [[ $output != *UPDATE* ]]
 }
+
+@test "update --reinstall: same version again, but never a downgrade" {
+  printf '2.9.3\n' > "$STATE/version"
+  resolve_target() { T_VER=${1:-2.9.3}; [[ $T_VER == latest ]] && T_VER=2.9.3; return 0; }
+  fetch_release() { echo FETCH; return 1; }
+  run cmd_update 2.9.3
+  [ "$status" -eq 0 ]; [[ $output != *FETCH* ]]
+  run cmd_update --reinstall 2.9.3
+  [[ $output == *FETCH* ]]
+  mkdir -p "$(world_dir)"
+  run cmd_update --reinstall 2.9.2
+  [ "$status" -ne 0 ]; [[ $output != *FETCH* ]]
+  [[ $output == *"gtnh rollback"* ]]
+}
+
+@test "update history: tab-separated lines, newest last, at most 50" {
+  local i
+  for i in $(seq 1 55); do history_add 2.9.$i 2.9.$((i + 1)) ok; done
+  [ "$(wc -l < "$STATE/update-history")" -eq 50 ]
+  tail -n1 "$STATE/update-history" | grep -qP '^\d+\t2\.9\.55\t2\.9\.56\tok\tmanual$'
+  head -n1 "$STATE/update-history" | grep -qP '\t2\.9\.6\t'
+}
+
+@test "autoupdate: history records the failure and the rollback as auto" {
+  au_setup 2.9.2 2.9.3 0 1
+  cmd_rollback() { echo ROLLBACK; printf '%s\n' "$CUR0" > "$STATE/version"; history_add 2.9.3 2.9.2 rollback; }
+  run cmd__autoupdate
+  [ "$status" -eq 1 ]
+  grep -qP '\t2\.9\.2\t2\.9\.3\tfail\tauto$' "$STATE/update-history"
+  grep -qP '\t2\.9\.3\t2\.9\.2\trollback\tauto$' "$STATE/update-history"
+}

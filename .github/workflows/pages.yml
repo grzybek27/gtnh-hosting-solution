@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "src/gtnh-web.html"
+      - "tools/build-demo.sh"
+      - "tools/check-demo.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -25,6 +28,14 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      # site/demo/index.html is a build output: the real panel HTML with the fake backend (site/demo/mock.js)
+      - name: Build panel demo
+        run: bash tools/build-demo.sh
+      # Every /api/ path the panel calls should have a mock route; a missing one only degrades the demo
+      # (unknown routes answer {}), so it warns instead of blocking the deploy.
+      - name: Check demo routes
+        continue-on-error: true
+        run: bash tools/check-demo.sh
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

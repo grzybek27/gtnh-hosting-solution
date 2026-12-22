@@ -380,7 +380,7 @@ function prismStatus(admin) {
 
 /* users and audit log */
 D.users = [
-  {user: "demo", role: "admin", disabled: false, created: T0 - 60 * DAY, pw_changed: T0 - 60 * DAY},
+  {user: "demo", role: "admin", disabled: false, created: T0 - 60 * DAY, pw_changed: T0 - 60 * DAY, owner: true},
   {user: "alex", role: "operator", disabled: false, created: T0 - 40 * DAY, pw_changed: T0 - 12 * DAY},
   {user: "sam", role: "viewer", disabled: false, created: T0 - 20 * DAY, pw_changed: T0 - 20 * DAY},
   {user: "old-helper", role: "operator", disabled: true, created: T0 - 90 * DAY, pw_changed: T0 - 90 * DAY},

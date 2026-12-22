@@ -8,7 +8,7 @@
 #  Interfejs: gtnh-web.html obok tego pliku.
 #
 #  Konta: /etc/gtnh/web/users.json (JSON, PBKDF2-SHA256), role viewer/operator/admin.
-#  Zarządzanie z konsoli: gtnh-web --user list|add|passwd|role|disable|enable|del
+#  Zarządzanie z konsoli: gtnh-web --user list|add|passwd|role|disable|enable|del|owner
 #  (zwykle przez `gtnh web user …`). Ustawienia w gtnh.conf: WEB_PORT (8080),
 #  WEB_BIND (0.0.0.0), WEB_TRUST_PROXY (no), WEB_PROXY_FROM (adresy proxy).
 #
@@ -180,6 +180,10 @@ MSG_EN = {
     "zły fragment — wznów od miejsca, które już dotarło": "wrong chunk — resume from what has already arrived",
     "Instalacja i pierwsze uruchomienie": "Installation and first start",
     "› EULA": "› EULA",
+    "konto właściciela może zmienić tylko on sam": "only the owner can change the owner account",
+    "właściciel nie może odebrać sobie roli administratora": "the owner cannot give up the administrator role",
+    "własne hasło zmień w oknie „Zmień hasło” (z obecnym hasłem)": "change your own password in the “Change password” dialog (with your current password)",
+    "właścicielem może być tylko aktywny administrator": "only an active administrator can be the owner",
     "instalacja": "installation",
     "import świata": "world import",
     "nieprawidłowy rozmiar": "invalid size",
@@ -2703,11 +2707,53 @@ def load_users():
                 data = json.loads(read(USERS_FILE) or "{}").get("users", {})
             except ValueError:
                 data = {}
-            _USERS_CACHE.update(mtime=m, data=data if isinstance(data, dict) else {})
+            data = data if isinstance(data, dict) else {}
+            ensure_owner(data)
+            _USERS_CACHE.update(mtime=m, data=data)
         return json.loads(json.dumps(_USERS_CACHE["data"]))
 
 
+def ensure_owner(users):
+    """Właściciel = pierwszy admin (konto z kreatora albo z init). Dokładnie jeden, zawsze aktywny admin:
+    gdy go brak (stare instalacje, usunięty/zdegradowany z konsoli), oznaczenie dostaje najstarszy aktywny admin.
+    Zwraca True, gdy coś zmieniło."""
+    ok = [k for k, v in users.items() if isinstance(v, dict) and v.get("owner")
+          and v.get("role") == "admin" and not v.get("disabled")]
+    keep = min(ok, key=lambda k: (users[k].get("created") or 0, k)) if ok else None
+    if keep is None:
+        cand = admins(users)
+        keep = min(cand, key=lambda k: (users[k].get("created") or 0, k)) if cand else None
+    changed = False
+    for k, v in users.items():
+        if not isinstance(v, dict):
+            continue
+        want = k == keep
+        if bool(v.get("owner")) != want:
+            changed = True
+            if want:
+                v["owner"] = True
+            else:
+                v.pop("owner", None)
+    return changed
+
+
+def migrate_owner():
+    """Start panelu: zapisuje oznaczenie właściciela w users.json, jeśli go brak. Brak pliku: nic."""
+    if not os.path.exists(USERS_FILE):
+        return False
+    try:
+        data = json.loads(read(USERS_FILE) or "")
+    except ValueError:
+        return False
+    users = data.get("users") if isinstance(data, dict) else None
+    if not isinstance(users, dict) or not users or not ensure_owner(users):
+        return False
+    save_users(users)
+    return True
+
+
 def save_users(users):
+    ensure_owner(users)
     os.makedirs(os.path.dirname(USERS_FILE), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(USERS_FILE), prefix=".web.users-")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -2740,7 +2786,7 @@ def gen_password():
 
 
 def admins(users, without=None):
-    return [u for u, d in users.items() if d.get("role") == "admin" and not d.get("disabled") and u != without]
+    return [u for u, d in users.items() if isinstance(d, dict) and d.get("role") == "admin" and not d.get("disabled") and u != without]
 
 
 def user_add(users, login, role, pw):
@@ -2905,7 +2951,7 @@ def init_users():
     pw = old if len(old) >= 8 else gen_password()
     users = {}
     now = int(time.time())
-    users["admin"] = {"hash": hash_pw(pw), "role": "admin", "disabled": False, "created": now, "pw_changed": now}
+    users["admin"] = {"hash": hash_pw(pw), "role": "admin", "disabled": False, "created": now, "pw_changed": now, "owner": True}
     save_users(users)
     write_creds("admin", pw)
     if old:
@@ -3704,6 +3750,7 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(0.5)
                 raise ApiError(401, "nieprawidłowy kod z instalatora")
             user_add(users, login, "admin", pw)
+            users[login]["owner"] = True
             save_users(users)
         with AUTH_LOCK:
             FAILS.pop("ip:" + ip, None)
@@ -3895,13 +3942,20 @@ class Handler(BaseHTTPRequestHandler):
             active = collections.Counter(v["user"] for v in SESSIONS.values() if v["exp"] > time.time())
         return self._send(200, [{"user": k, "role": v.get("role"), "disabled": bool(v.get("disabled")),
                                  "created": v.get("created"), "pw_changed": v.get("pw_changed"),
-                                 "sessions": active.get(k, 0), "me": k == self.user}
+                                 "sessions": active.get(k, 0), "me": k == self.user, "owner": bool(v.get("owner"))}
                                 for k, v in sorted(load_users().items())])
 
     def api_post_users(self, q):
         d = self._json()
         op, login = d.get("op"), str(d.get("user", "")).strip().lower()
         users, out = load_users(), {"ok": True}
+        tgt = users.get(login) or {}
+        if op != "add" and tgt.get("owner") and login != self.user:
+            raise ApiError(403, "konto właściciela może zmienić tylko on sam")
+        if op == "role" and tgt.get("owner") and d.get("role") != "admin":
+            raise ApiError(403, "właściciel nie może odebrać sobie roli administratora")
+        if op == "reset" and login == self.user:
+            raise ApiError(400, "własne hasło zmień w oknie „Zmień hasło” (z obecnym hasłem)")
         if op == "add":
             pw = str(d.get("password") or "") or gen_password()
             user_add(users, login, d.get("role") or "viewer", pw)
@@ -4479,6 +4533,7 @@ USAGE = """Użycie: gtnh-web --user <polecenie>
   passwd <login> [--password-stdin]      nowe hasło (bez --password-stdin: losowe, wypisane)
   role <login> <rola>                    zmiana roli
   disable|enable|del <login>             blokada / odblokowanie / usunięcie
+  owner <login>                          przeniesienie oznaczenia właściciela (konto musi być aktywnym adminem)
   init                                   pierwsze konto admin (z web.passwd albo losowe) → """ + CREDS_FILE + """
   count                                  liczba kont"""
 
@@ -4519,6 +4574,7 @@ def cli_user(argv):
                 print("Brak kont. Utwórz: gtnh web user add <login> --role admin")
             for k, v in sorted(users.items()):
                 print(f"{k:<20} {v.get('role', '?'):<9} {'WYŁĄCZONE' if v.get('disabled') else 'aktywne'}"
+                      f"{'  właściciel' if v.get('owner') else ''}"
                       f"  hasło zmienione {time.strftime('%Y-%m-%d %H:%M', time.localtime(v.get('pw_changed') or 0))}")
             return 0
         if not args:
@@ -4546,6 +4602,17 @@ def cli_user(argv):
             user_update(users, login, disabled=cmd == "disable")
             save_users(users)
             print(f"✔ {login}: {'wyłączone' if cmd == 'disable' else 'włączone'}")
+        elif cmd == "owner":
+            u = users.get(login)
+            if not u:
+                raise ApiError(404, "nie ma takiego użytkownika")
+            if u.get("role") != "admin" or u.get("disabled"):
+                raise ApiError(400, "właścicielem może być tylko aktywny administrator")
+            for v in users.values():
+                v.pop("owner", None)
+            u["owner"] = True
+            save_users(users)
+            print(f"✔ {login}: właściciel")
         elif cmd in ("del", "delete", "rm"):
             user_delete(users, login)
             save_users(users)
@@ -4567,6 +4634,11 @@ def main():
     if not os.path.exists(USERS_FILE) and hasattr(os, "geteuid") and os.geteuid() == 0:
         init_users()
     load_sessions()
+    try:
+        if migrate_owner():
+            print("users.json: oznaczono konto właściciela", flush=True)
+    except OSError as e:
+        print(f"users.json: nie udało się oznaczyć właściciela: {e}", flush=True)
     JOB.load()
     prism_recover()
     if not load_users():

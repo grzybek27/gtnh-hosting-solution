@@ -758,6 +758,12 @@ const EN = {
 "Wynik": "Result",
 "Obecne hasło": "Current password",
 "Nowe hasło (min. 10 znaków)": "New password (min. 10 characters)",
+"Nowe hasło (puste = wygeneruj)": "New password (empty = generate)",
+"Wygeneruj losowe": "Generate random",
+"Pokaż hasło": "Show password",
+"Zmień hasło: {0}": "Change password: {0}",
+"Właściciel": "Owner",
+"Pierwsze konto administratora. Zmienić je może tylko sam właściciel.": "The first administrator account. Only the owner can change it.",
 "Powtórz nowe hasło": "Repeat new password",
 "Inne zalogowane sesje tego konta zostaną wylogowane.": "Other sessions of this account will be signed out.",
 "Hasła się różnią": "Passwords do not match",
@@ -2024,14 +2030,35 @@ $("#p-backups").addEventListener("change", async e => {
 
 /* ================= account & users ================= */
 function renderWho() { const r = $("#whoRole"); r.className = "role " + ME.role; r.textContent = T(ROLE_NAMES[ME.role] || ME.role); }
-const pwFields = () => `<div class="grid" style="gap:10px"><input type="password" id="pwOld" placeholder="${esc(T("Obecne hasło"))}" autocomplete="current-password"><input type="password" id="pwNew" placeholder="${esc(T("Nowe hasło (min. 10 znaków)"))}" autocomplete="new-password"><input type="password" id="pwNew2" placeholder="${esc(T("Powtórz nowe hasło"))}" autocomplete="new-password"></div>`;
-$("#myPw").onclick = async () => {
-  const pr = ask({title: T("Zmień hasło"), text: T("Inne zalogowane sesje tego konta zostaną wylogowane."), ok: "Zmień hasło", extra: pwFields()});
-  const old = $("#pwOld"), n1 = $("#pwNew"), n2 = $("#pwNew2"); old.focus();
+const pwFields = own => `<div class="grid" style="gap:10px">${own ? `<input type="password" id="pwOld" placeholder="${esc(T("Obecne hasło"))}" autocomplete="current-password">` : ""}<input type="password" id="pwNew" placeholder="${esc(T(own ? "Nowe hasło (min. 10 znaków)" : "Nowe hasło (puste = wygeneruj)"))}" autocomplete="new-password"><input type="password" id="pwNew2" placeholder="${esc(T("Powtórz nowe hasło"))}" autocomplete="new-password"><div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="sm" id="pwGen">${ico("rot")} ${T("Wygeneruj losowe")}</button><label class="row dim" style="gap:6px;font-size:13px"><input type="checkbox" id="pwShow" style="width:auto;min-height:0"> ${T("Pokaż hasło")}</label></div></div>`;
+function genPassword(n = 18) {
+  const a = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789", r = new Uint32Array(n);
+  crypto.getRandomValues(r);
+  return Array.from(r, x => a[x % a.length]).join("");
+}
+async function changePassword(user, own) {
+  const pr = ask({title: own ? T("Zmień hasło") : T("Zmień hasło: {0}", user), ok: "Zmień hasło", extra: pwFields(own),
+    text: own ? T("Inne zalogowane sesje tego konta zostaną wylogowane.") : T("Obecne hasło przestanie działać, a sesje tego konta zostaną wylogowane.")});
+  const old = $("#pwOld"), n1 = $("#pwNew"), n2 = $("#pwNew2"), show = $("#pwShow");
+  const vis = on => { for (const x of [n1, n2]) x.type = on ? "text" : "password"; show.checked = on; };
+  show.onchange = () => vis(show.checked);
+  $("#pwGen").onclick = () => { n1.value = n2.value = genPassword(); vis(true); n1.select(); };
+  (old || n1).focus();
   if (!await pr) return;
   if (n1.value !== n2.value) return toast(T("Hasła się różnią"), true);
-  try { await api("/api/account/password", {old_password: old.value, password: n1.value}); toast(T("Hasło zmienione")); } catch (e) { fail(e); }
-};
+  try {
+    if (own) {
+      if (!n1.value) return toast(T("hasło: min. 10 znaków"), true);
+      await api("/api/account/password", {old_password: old.value, password: n1.value});
+      toast(T("Hasło zmienione"));
+    } else {
+      const r = await api("/api/users", {op: "reset", user, password: n1.value});
+      if (r.password) showPassword(user, r.password); else toast(T("Hasło zmienione"));
+    }
+    if ($("#p-users") && !$("#p-users").hidden) loadUsers();
+  } catch (e) { fail(e); }
+}
+$("#myPw").onclick = () => changePassword(ME.user, true);
 const roleSel = (u, cur) => `<select data-urole="${esc(u)}" style="width:auto;min-height:32px">${Object.keys(LEVEL).map(r => `<option value="${r}" ${r === cur ? "selected" : ""}>${esc(T(ROLE_NAMES[r]))}</option>`).join("")}</select>`;
 const AUDIT_NAMES = {login: "logowanie", logout: "wylogowanie", action: "akcja", cmd: "komenda", players: "gracze", props: "server.properties", gtnhconf: "gtnh.conf", "jvm/custom": "argumenty JVM",
   schedule: "harmonogram", mods: "mody", "mods/upload": "wysłanie moda", prism: "instancja Prism", "prism/upload": "dodatek klienta", "prism-download": "pobranie instancji", configs: "configi manualne", "files/write": "zapis pliku", "files/upload": "wysłanie pliku", "files/delete": "usunięcie pliku",
@@ -2040,10 +2067,10 @@ const AUDIT_NAMES = {login: "logowanie", logout: "wylogowanie", action: "akcja",
 async function loadUsers() {
   let us, au;
   try { [us, au] = await Promise.all([api("/api/users"), api("/api/audit")]); } catch (e) { return fail(e); }
-  $("#uList").innerHTML = us.map(u => `<tr><td><b>${esc(u.user)}</b>${u.me ? ` <span class="tag acc">${T("Ty")}</span>` : ""}</td><td>${u.me ? `<span class="role ${u.role}">${esc(T(ROLE_NAMES[u.role]))}</span>` : roleSel(u.user, u.role)}</td>
+  $("#uList").innerHTML = us.map(u => { const locked = u.owner && !u.me; return `<tr><td><b>${esc(u.user)}</b>${u.owner ? ` <span class="tag warn" title="${esc(T("Pierwsze konto administratora. Zmienić je może tylko sam właściciel."))}">${T("Właściciel")}</span>` : ""}${u.me ? ` <span class="tag acc">${T("Ty")}</span>` : ""}</td><td>${u.me || locked ? `<span class="role ${u.role}">${esc(T(ROLE_NAMES[u.role]))}</span>` : roleSel(u.user, u.role)}</td>
     <td>${u.disabled ? `<span class="tag warn">${T("wyłączone")}</span>` : `<span class="tag ok">${T("aktywne")}</span>`}${u.sessions ? ` <span class="faint" style="font-size:12.5px">${T("{0} sesji", u.sessions)}</span>` : ""}</td>
     <td class="faint">${when(u.pw_changed)}</td>
-    <td class="act">${u.me ? "" : `<button class="sm" data-uop="reset" data-u="${esc(u.user)}">${T("Nowe hasło")}</button><button class="sm" data-uop="${u.disabled ? "enable" : "disable"}" data-u="${esc(u.user)}">${T(u.disabled ? "Włącz" : "Wyłącz")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-uop="delete" data-u="${esc(u.user)}">${ico("trash")}</button>`}</td></tr>`).join("");
+    <td class="act">${u.me ? `<button class="sm" data-uop="mypw" data-u="${esc(u.user)}">${T("Zmień hasło")}</button>` : locked ? "" : `<button class="sm" data-uop="pw" data-u="${esc(u.user)}">${T("Zmień hasło")}</button><button class="sm" data-uop="${u.disabled ? "enable" : "disable"}" data-u="${esc(u.user)}">${T(u.disabled ? "Włącz" : "Wyłącz")}</button><button class="sm icon ghost danger" title="${esc(T("Usuń"))}" data-uop="delete" data-u="${esc(u.user)}">${ico("trash")}</button>`}</td></tr>`; }).join("");
   $("#auList").innerHTML = au.length ? au.map(a => `<tr><td class="faint">${when(a.t)}</td><td><b>${esc(a.user || "—")}</b>${a.role ? ` <span class="role ${a.role}">${esc(T(ROLE_NAMES[a.role] || a.role))}</span>` : ""}</td><td class="mono faint" style="font-size:12.5px">${esc(a.ip)}</td><td>${esc(T(AUDIT_NAMES[a.action] || a.action))}</td><td class="mono" style="font-size:12.5px;word-break:break-all">${esc(a.target)}</td><td>${a.ok ? `<span class="tag ok">OK</span>` : `<span class="tag warn">${T("odmowa/błąd")}</span>`}</td></tr>`).join("")
     : `<tr><td colspan="6" class="faint">${T("Brak wpisów.")}</td></tr>`;
 }
@@ -2064,8 +2091,8 @@ $("#p-users").addEventListener("change", async e => {
 $("#p-users").addEventListener("click", async e => {
   const b = e.target.closest("[data-uop]"); if (!b) return;
   const op = b.dataset.uop, u = b.dataset.u;
+  if (op === "mypw" || op === "pw") return changePassword(u, op === "mypw");
   if (op === "delete" && !await ask({title: T("Usunąć konto {0}?", u), text: T("Tego nie da się cofnąć."), ok: "Usuń", danger: true})) return;
-  if (op === "reset" && !await ask({title: T("Nowe hasło dla {0}?", u), text: T("Obecne hasło przestanie działać, a sesje tego konta zostaną wylogowane."), ok: "Wygeneruj"})) return;
   try { const r = await api("/api/users", {op, user: u}); loadUsers(); if (r.password) showPassword(u, r.password); } catch (err) { fail(err); }
 });
 

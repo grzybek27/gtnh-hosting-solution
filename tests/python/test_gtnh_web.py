@@ -7,6 +7,7 @@ ustawiany w zmiennych środowiskowych PRZED importem.
 import hashlib
 import http.client
 import gzip
+import io
 import json
 import os
 import re
@@ -579,6 +580,89 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(self.req("GET", "/api/me", cookie=ck)[0], 401)  # stara sesja wygasła
         self.assertEqual(self.req("GET", "/api/me", cookie=sc.split(";")[0])[0], 200)  # nowa działa
+
+    # --- właściciel (pierwszy admin)
+    def test_owner_migration_oldest_active_admin(self):
+        users = {}
+        for login, created in (("zosia", 300), ("bob", 100), ("ala", 200)):
+            web.user_add(users, login, "admin", f"{login}-password-123")
+            users[login]["created"] = created
+        users["bob"]["disabled"] = True                         # najstarszy, ale wyłączony
+        with open(web.USERS_FILE, "w", encoding="utf-8") as f:  # stary plik: bez pola owner
+            json.dump({"users": users}, f)
+        self.assertTrue(web.migrate_owner())
+        with open(web.USERS_FILE, encoding="utf-8") as f:
+            saved = json.load(f)["users"]
+        self.assertEqual([k for k, v in saved.items() if v.get("owner")], ["ala"])
+        self.assertFalse(web.migrate_owner())                   # drugi raz nic do zrobienia
+        os.remove(web.USERS_FILE)
+        self.assertFalse(web.migrate_owner())                   # setup-pending: brak pliku to nie błąd
+        self.assertEqual(web.load_users(), {})
+        with open(web.USERS_FILE, "w") as f:
+            f.write("{ uszkodzony")
+        self.assertFalse(web.migrate_owner())
+
+    def test_owner_protected_from_other_admins(self):
+        users = web.load_users()
+        self.assertTrue(users["admin"]["owner"])
+        web.user_add(users, "drugi", "admin", "drugi-password-123")
+        web.save_users(users)
+        owner, other = self.login("admin"), self.login("drugi")
+        listing = {u["user"]: u for u in self.req("GET", "/api/users", cookie=other)[1]}
+        self.assertEqual((listing["admin"]["owner"], listing["drugi"]["owner"]), (True, False))
+        for body in ({"op": "role", "user": "admin", "role": "viewer"}, {"op": "disable", "user": "admin"},
+                     {"op": "delete", "user": "admin"}, {"op": "reset", "user": "admin"},
+                     {"op": "reset", "user": "admin", "password": "przejete-haslo-1"}):
+            st, resp, _ = self.req("POST", "/api/users", body, cookie=other)
+            self.assertEqual((st, resp["error"]), (403, "konto właściciela może zmienić tylko on sam"), body)
+        st, resp, _ = self.req("POST", "/api/users", {"op": "delete", "user": "admin"}, cookie=other,
+                               headers={"X-GTNH-Lang": "en"})
+        self.assertEqual(resp["error"], "only the owner can change the owner account")
+        self.assertEqual(self.req("GET", "/api/me", cookie=owner)[0], 200)   # właściciel nietknięty
+        self.assertEqual(web.load_users()["admin"]["role"], "admin")
+        # właściciel sam: nie zdegraduje się, nie wyłączy, nie usunie, nie zresetuje bez starego hasła
+        for body, code in (({"op": "role", "user": "admin", "role": "operator"}, 403), ({"op": "disable", "user": "admin"}, 400),
+                           ({"op": "delete", "user": "admin"}, 400), ({"op": "reset", "user": "admin"}, 400)):
+            self.assertEqual(self.req("POST", "/api/users", body, cookie=owner)[0], code, body)
+        # ale inne konta (także drugiego admina) zmienia normalnie
+        self.assertEqual(self.req("POST", "/api/users", {"op": "role", "user": "drugi", "role": "operator"}, cookie=owner)[0], 200)
+        self.assertTrue(web.load_users()["admin"]["owner"])
+
+    def test_password_reset_with_given_password(self):
+        owner, ola = self.login("admin"), self.login("ola")
+        st, body, _ = self.req("POST", "/api/users", {"op": "reset", "user": "ola", "password": "krotkie"}, cookie=owner)
+        self.assertEqual(st, 400)
+        self.assertEqual(self.req("GET", "/api/me", cookie=ola)[0], 200)      # nieudana zmiana nic nie psuje
+        st, body, _ = self.req("POST", "/api/users", {"op": "reset", "user": "ola", "password": "zadane-haslo-456"}, cookie=owner)
+        self.assertEqual((st, body), (200, {"ok": True}))                    # zadane hasło nie wraca w odpowiedzi
+        self.assertEqual(self.req("GET", "/api/me", cookie=ola)[0], 401)      # sesje ola wylogowane
+        self.assertEqual(self.req("POST", "/api/login", {"username": "ola", "password": "zadane-haslo-456"})[0], 200)
+        self.assertNotIn("zadane-haslo-456", json.dumps(list(web.AUDIT)))
+        # właściciel zmienia własne hasło (ze starym), bieżąca sesja dostaje nowe ciasteczko
+        st, _, sc = self.req("POST", "/api/account/password",
+                             {"old_password": "admin-password-123", "password": "nowe-haslo-wlasciciela"}, cookie=owner)
+        self.assertEqual(st, 200)
+        self.assertEqual(self.req("GET", "/api/me", cookie=sc.split(";")[0])[0], 200)
+        self.assertNotIn("nowe-haslo-wlasciciela", json.dumps(list(web.AUDIT)))
+
+    def test_claim_and_init_mark_owner(self):
+        os.remove(web.USERS_FILE)
+        with mock.patch.object(web, "write_creds"):
+            self.assertTrue(web.init_users())
+        self.assertTrue(web.load_users()["admin"]["owner"])
+
+    def test_cli_owner_transfer(self):
+        users = web.load_users()
+        web.user_add(users, "drugi", "admin", "drugi-password-123")
+        web.save_users(users)
+        with mock.patch("sys.stdout", new=io.StringIO()), mock.patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual(web.cli_user(["owner", "ola"]), 1)            # nie admin
+            self.assertEqual(web.cli_user(["owner", "drugi"]), 0)
+        u = web.load_users()
+        self.assertEqual([k for k, v in u.items() if v.get("owner")], ["drugi"])
+        with mock.patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(web.cli_user(["del", "drugi"]), 0)            # konsola bez ograniczeń
+        self.assertEqual([k for k, v in web.load_users().items() if v.get("owner")], ["admin"])
 
     def test_security_headers(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -2072,6 +2156,7 @@ class SetupWizardTests(unittest.TestCase):
         me = self.req("GET", "/api/me", cookie=ck)[1]
         self.assertEqual((me["user"], me["role"], me["setup"]), ("szef", "admin", True))
         self.assertEqual(web.load_users()["szef"]["role"], "admin")
+        self.assertTrue(web.load_users()["szef"]["owner"])                # konto z kreatora = właściciel
         self.assertEqual(self.req("GET", "/api/setup/state")[1]["claimed"], True)
         st, body, _ = self.claim(user="drugi")                  # kod zużyty: konto już jest
         self.assertEqual(st, 409)
@@ -2276,7 +2361,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertLess(time.time() - t, 2)
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)  # drugi pisarz tej samej części: odmowa
             c.request("PUT", f"/api/setup/upload?id={uid}&offset=0", body=b"y" * 10,
-                      headers={"X-GTNH": "1", "Cookie": ck, "Content-Length": "10"})
+                      headers={"X-GTNH": "1", "Cookie": ck, "Content-Length": "10", "Connection": "close"})
             self.assertEqual(c.getresponse().status, 409)
             c.close()
             sock.shutdown(socket.SHUT_WR)                       # klient się rozłącza: serwer zostawia 10 bajtów

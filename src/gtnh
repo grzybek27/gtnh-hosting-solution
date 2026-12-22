@@ -1765,13 +1765,13 @@ cmd_web() {
       need_root
       local op=${1:-}; shift || true
       case $op in
-        add|passwd|role|disable|enable|del) web_py "$op" "$@" ;;
+        add|passwd|role|owner|disable|enable|del) web_py "$op" "$@" ;;
         list|"") web_py list ;;
         *) die "$(_t 'Usage: gtnh web user add LOGIN [--role viewer|operator|admin] [--password-stdin] | passwd LOGIN [--password-stdin] | role LOGIN ROLE | disable|enable|del LOGIN')" ;;
       esac ;;
     password)  # zgodność wstecz: nowe hasło konta admin
       need_root; web_py passwd "${1:-admin}" ;;
-    *) die "$(_t 'Usage: gtnh web [show | enable | disable | users | user add|passwd|role|disable|enable|del …]')" ;;
+    *) die "$(_t 'Usage: gtnh web [show | enable | disable | users | user add|passwd|role|owner|disable|enable|del …]')" ;;
   esac
 }
 
@@ -2546,7 +2546,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   java [show | update | install N | use N|auto]
   jvm                          pokaż pełną linię uruchomienia JVM
   set KLUCZ WARTOŚĆ            zmień ustawienie w $CONF_FILE
-  web [show | enable | disable | users | user add|passwd|role|disable|enable|del LOGIN]   panel WWW (port 8080, konta z rolami)
+  web [show | enable | disable | users | user add|passwd|role|owner|disable|enable|del LOGIN]   panel WWW (port 8080, konta z rolami)
   setup [status | code | finish]   pierwsza konfiguracja (kreator w panelu; code = nowy kod)
   versions [--beta]            wersje GTNH do zainstalowania
   world import PLIK [--replace]   import świata (.zip, .tar.gz, .tar.zst)
@@ -2580,7 +2580,7 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   java [show | update | install N | use N|auto]
   jvm                          show the full JVM command line
   set KEY VALUE                change a setting in $CONF_FILE
-  web [show | enable | disable | users | user add|passwd|role|disable|enable|del LOGIN]   web panel (port 8080, accounts with roles)
+  web [show | enable | disable | users | user add|passwd|role|owner|disable|enable|del LOGIN]   web panel (port 8080, accounts with roles)
   setup [status | code | finish]   first setup (wizard in the panel; code = new code)
   versions [--beta]            installable GTNH versions
   world import FILE [--replace]   import a world (.zip, .tar.gz, .tar.zst)
@@ -2851,7 +2851,7 @@ PL_MSG+=(
   ['Web panel: %s']='Panel WWW: %s'
   ['Web panel disabled.']='Panel WWW wyłączony.'
   ['Usage: gtnh web user add LOGIN [--role viewer|operator|admin] [--password-stdin] | passwd LOGIN [--password-stdin] | role LOGIN ROLE | disable|enable|del LOGIN']='Użycie: gtnh web user add LOGIN [--role viewer|operator|admin] [--password-stdin] | passwd LOGIN [--password-stdin] | role LOGIN ROLA | disable|enable|del LOGIN'
-  ['Usage: gtnh web [show | enable | disable | users | user add|passwd|role|disable|enable|del …]']='Użycie: gtnh web [show | enable | disable | users | user add|passwd|role|disable|enable|del …]'
+  ['Usage: gtnh web [show | enable | disable | users | user add|passwd|role|owner|disable|enable|del …]']='Użycie: gtnh web [show | enable | disable | users | user add|passwd|role|owner|disable|enable|del …]'
   ['EULA accepted.']='EULA zaakceptowana.'
   ['no eula.txt']='brak eula.txt'
   ['Diagnostics:']='Diagnostyka:'

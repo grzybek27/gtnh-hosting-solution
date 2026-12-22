@@ -6,10 +6,12 @@ ustawiany w zmiennych środowiskowych PRZED importem.
 """
 import hashlib
 import http.client
+import gzip
 import json
 import os
 import re
 import shutil
+import socket
 import struct
 import tempfile
 import threading
@@ -244,7 +246,8 @@ class RateLimitTests(unittest.TestCase):
 EXPECTED_ROLE = {
     "api_get_me": "viewer", "api_post_logout": "viewer", "api_post_account_password": "viewer",
     "api_get_status": "viewer", "api_get_metrics": "viewer", "api_get_logs": "viewer", "api_get_logfile": "viewer",
-    "api_get_job": "viewer", "api_get_players": "viewer", "api_get_schedule": "viewer",
+    "api_get_job": "viewer", "api_get_players": "viewer", "api_get_players_stats": "viewer", "api_get_setup_info": "admin", "api_get_setup_versions": "admin", "api_post_setup_draft": "admin",
+    "api_post_setup_install": "admin", "api_post_setup_upload": "admin", "api_put_setup_upload": "admin", "api_get_schedule": "viewer",
     "api_get_mods": "viewer", "api_get_subackups": "viewer",
     "api_post_cmd": "operator", "api_post_players": "operator", "api_post_action": "operator",
     "api_get_users": "admin", "api_post_users": "admin", "api_get_audit": "admin",
@@ -670,6 +673,30 @@ class EndToEndTests(unittest.TestCase):
         self.assertLess(fetch.index("SKIP.test"), fetch.index("respondWith"))
         self.assertIn("!SHELL.includes(u.pathname)) return", fetch)
         self.assertIn('r.method !== "GET"', fetch)
+
+    def test_player_stats_api_roles(self):
+        self.assertEqual(self.req("GET", "/api/players/stats")[0], 401)
+        tmp = tempfile.mkdtemp()
+        try:
+            logs = os.path.join(tmp, "logs")
+            os.makedirs(logs)
+            with open(os.path.join(logs, "latest.log"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("[10:00:00] [Server thread/INFO]: Ola joined the game\n[11:00:00] [Server thread/INFO]: Ola left the game\n")
+            st = web.PlayerStats(os.path.join(tmp, "idx.json"), logs)
+            st.refresh()
+            with mock.patch.object(web, "PSTATS", st), \
+                    mock.patch.object(web, "players_data", return_value={"online": [], "running": False}):
+                for user in ("ola", "kuba", "admin"):
+                    st_, body, _ = self.req("GET", "/api/players/stats", cookie=self.login(user))
+                    self.assertEqual(st_, 200, user)
+                    self.assertEqual([p["name"] for p in body["players"]], ["Ola"])
+                    self.assertEqual(body["players"][0]["total"], 3600)
+                    self.assertNotIn("ip", json.dumps(body).lower().replace("ready", ""))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        with mock.patch.object(web, "PSTATS", None):
+            st_, body, _ = self.req("GET", "/api/players/stats", cookie=self.login("ola"))
+            self.assertEqual((st_, body["ready"]), (200, False))
 
     def test_html_links_pwa(self):
         html = read_text(web.HTML_FILE)
@@ -1809,6 +1836,490 @@ class QaEndToEndTests(unittest.TestCase):
             finally:
                 os.remove(os.path.join(state, "previous_version"))
         self.assertEqual(self.req("GET", "/api/updates", cookie=self.login("ola"))[0], 403)
+
+
+# ------------------------------------------------------- statystyki graczy ---
+def lt(y, mo, d, h, mi, s=0):
+    return int(time.mktime((y, mo, d, h, mi, s, 0, 0, -1)))
+
+
+class PlayerStatsTests(unittest.TestCase):
+    """Sesje z prawdziwych linii logów GTNH 1.7.10 (latest.log i format Forge z tagiem modułu)."""
+    UUID_S = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+    RUN1 = [
+        "[20:59:58] [Server thread/INFO]: Starting minecraft server version 1.7.10",
+        "[21:00:00] [Server thread/INFO] [FML]: Forge Mod Loader version 7.99.40.1614 for Minecraft 1.7.10 loading",
+        "java.lang.RuntimeException: stack trace bez czasu",
+        "\tat net.minecraft.Foo.bar(Foo.java:1)",
+        "[21:04:59] [User Authenticator #1/INFO]: UUID of player Steve is 069a79f4-44e9-4726-a5be-fca90e38aaf5",
+        "[21:05:00] [Server thread/INFO]: Steve[/192.168.1.20:51234] logged in with entity id 4721 at (12.5, 64.0, -3.5)",
+        "[21:05:00] [Server thread/INFO]: Steve joined the game",
+        "[21:06:10] [Server thread/INFO] [Minecraft/DedicatedServer]: Kuba joined the game",
+        "[21:07:00] [Server thread/INFO]: <Kuba> Ola joined the game",
+        "[21:07:30] [Server thread/INFO]: [Server] Ola left the game",
+        "[21:08:00] [Server thread/INFO]: §eOla§r joined the game",
+        "[21:30:00] [Server thread/INFO]: Kuba lost connection: TextComponent{text='Disconnected', siblings=[]}",
+        "[21:30:00] [Server thread/INFO]: Kuba left the game",
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.logs = os.path.join(self.tmp, "logs")
+        os.makedirs(self.logs)
+        self.idx = os.path.join(self.tmp, "state", "players", "index.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def latest(self, lines, mtime):
+        p = os.path.join(self.logs, "latest.log")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        os.utime(p, (mtime, mtime))
+
+    def gz(self, name, lines, mtime):
+        p = os.path.join(self.logs, name)
+        with gzip.open(p, "wb") as f:
+            f.write(("\n".join(lines) + "\n").encode())
+        os.utime(p, (mtime, mtime))
+
+    def stats(self):
+        st = web.PlayerStats(self.idx, self.logs)
+        st.load()
+        st.refresh()
+        return st
+
+    def sess(self, st, nick):
+        return [tuple(x) for x in st.players[nick.lower()]["s"]]
+
+    def test_real_lines_sessions_uuid_and_no_ip(self):
+        self.latest(self.RUN1, lt(2026, 12, 20, 21, 31))
+        st = self.stats()
+        self.assertEqual(self.sess(st, "Kuba"), [(lt(2026, 12, 20, 21, 6, 10), lt(2026, 12, 20, 21, 30))])
+        self.assertEqual(st.players["steve"]["uuid"], self.UUID_S)
+        self.assertEqual(set(st.cur["open"]), {"steve", "ola"})       # czat i /say nie otwierają ani nie zamykają sesji
+        self.assertEqual(st.cur["open"]["ola"][0], lt(2026, 12, 20, 21, 8))
+        st.save()
+        saved = read_text(self.idx)
+        self.assertNotIn("192.168", saved)
+        self.assertNotIn("51234", saved)
+        self.assertNotIn("logged in", saved)
+
+    def test_midnight_crossing(self):
+        lines = ["[23:50:00] [Server thread/INFO]: Steve joined the game",
+                 "[23:59:59] [Server thread/INFO]: Saving chunks for level 'World'/Overworld",
+                 "[00:20:00] [Server thread/INFO]: Steve left the game"]
+        self.latest(lines, lt(2026, 12, 21, 0, 25))
+        st = self.stats()
+        self.assertEqual(self.sess(st, "Steve"), [(lt(2026, 12, 20, 23, 50), lt(2026, 12, 21, 0, 20))])
+
+    def test_last_line_before_midnight_written_after(self):
+        self.latest(["[23:58:00] [Server thread/INFO]: Steve joined the game",
+                     "[23:59:00] [Server thread/INFO]: Steve left the game"], lt(2026, 12, 21, 0, 1))
+        self.assertEqual(self.sess(self.stats(), "Steve"), [(lt(2026, 12, 20, 23, 58), lt(2026, 12, 20, 23, 59))])
+
+    def test_rotation_resumes_from_offset_without_double_counting(self):
+        part = self.RUN1[:8]
+        self.latest(part, lt(2026, 12, 20, 21, 6, 30))
+        st = self.stats()
+        self.assertEqual(set(st.cur["open"]), {"steve", "kuba"})
+        st.save()
+        # serwer stanął i wystartował: log4j pakuje stary latest.log do gz, nowy latest.log zaczyna się od nowa
+        full = self.RUN1 + ["[22:00:00] [Server thread/INFO]: Stopping server",
+                            "[22:00:00] [Server thread/INFO]: Steve left the game"]
+        self.gz("2026-12-20-1.log.gz", full, lt(2026, 12, 21, 9, 0))
+        self.latest(["[09:00:00] [Server thread/INFO]: Starting minecraft server version 1.7.10"], lt(2026, 12, 21, 9, 0, 5))
+        st2 = self.stats()                                  # nowy proces panelu, indeks z pliku
+        self.assertEqual(self.sess(st2, "Steve"), [(lt(2026, 12, 20, 21, 5), lt(2026, 12, 20, 22, 0))])
+        self.assertEqual(self.sess(st2, "Kuba"), [(lt(2026, 12, 20, 21, 6, 10), lt(2026, 12, 20, 21, 30))])
+        self.assertEqual(self.sess(st2, "Ola"), [(lt(2026, 12, 20, 21, 8), lt(2026, 12, 20, 22, 0))])
+        self.assertEqual(st2.cur["open"], {})
+        st2.refresh()                                       # drugi raz nic się nie dubluje
+        self.assertEqual(len(st2.players["steve"]["s"]), 1)
+
+    def test_crash_closes_open_sessions_at_last_line(self):
+        self.gz("2026-12-19-1.log.gz", ["[18:00:00] [Server thread/INFO]: Steve joined the game",
+                                         "[18:40:00] [Server thread/ERROR]: Encountered an unexpected exception",
+                                         "[18:40:01] [Server thread/ERROR]: This crash report has been saved to: crash.txt"],
+                lt(2026, 12, 20, 8, 0))
+        st = self.stats()
+        self.assertEqual(self.sess(st, "Steve"), [(lt(2026, 12, 19, 18, 0), lt(2026, 12, 19, 18, 40, 1))])
+
+    def test_stopped_server_closes_live_sessions_in_summary(self):
+        self.latest(self.RUN1, lt(2026, 12, 20, 21, 31))
+        st = self.stats()
+        now = lt(2026, 12, 20, 23, 0)
+        off = {p["name"]: p for p in st.summary(now, [], running=False)["players"]}
+        self.assertFalse(off["Steve"]["online"])
+        self.assertEqual(off["Steve"]["last_seen"], lt(2026, 12, 20, 21, 30))     # ostatnia linia logu
+        on = {p["name"]: p for p in st.summary(now, ["Steve", "Ola"], running=True)["players"]}
+        self.assertTrue(on["Steve"]["online"])
+        self.assertEqual(on["Steve"]["total"], now - lt(2026, 12, 20, 21, 5))
+
+    def test_incremental_reads_only_new_data(self):
+        self.gz("2026-12-18-1.log.gz", ["[10:00:00] [Server thread/INFO]: Ola joined the game",
+                                         "[11:00:00] [Server thread/INFO]: Ola left the game"], lt(2026, 12, 19, 8, 0))
+        self.latest(self.RUN1[:7], lt(2026, 12, 20, 21, 5, 30))
+        st = self.stats()
+        off1 = st.cur["offset"]
+        with open(os.path.join(self.logs, "latest.log"), "a", encoding="utf-8", newline="\n") as f:
+            f.write("[21:20:00] [Server thread/INFO]: Steve left the game\n[21:21:00] [Server thread/INFO]: half")  # bez \n
+        os.utime(os.path.join(self.logs, "latest.log"), (lt(2026, 12, 20, 21, 21), lt(2026, 12, 20, 21, 21)))
+        seen = []
+        real = web.pl_scan
+
+        def spy(lines, prev=None):
+            lines = list(lines)
+            seen.append(lines)
+            return real(lines, prev)
+        with mock.patch.object(web.gzip, "open", side_effect=AssertionError("gz czytany drugi raz")), \
+                mock.patch.object(web, "pl_scan", side_effect=spy):
+            st.refresh()
+        self.assertEqual(seen, [[b"[21:20:00] [Server thread/INFO]: Steve left the game\n"]])   # tylko nowa, pełna linia
+        self.assertEqual(st.cur["offset"], off1 + len("[21:20:00] [Server thread/INFO]: Steve left the game\n"))
+        self.assertEqual(self.sess(st, "Steve"), [(lt(2026, 12, 20, 21, 5), lt(2026, 12, 20, 21, 20))])
+        self.assertEqual(self.sess(st, "Ola"), [(lt(2026, 12, 18, 10, 0), lt(2026, 12, 18, 11, 0))])
+
+    def test_summary_today_week_hourly(self):
+        self.gz("2026-12-10-1.log.gz", ["[10:00:00] [Server thread/INFO]: Ola joined the game",
+                                         "[12:00:00] [Server thread/INFO]: Ola left the game"], lt(2026, 12, 11, 8, 0))
+        self.latest(["[18:30:00] [Server thread/INFO]: Ola joined the game",
+                     "[19:30:00] [Server thread/INFO]: Ola left the game"], lt(2026, 12, 20, 19, 31))
+        st = self.stats()
+        s = st.summary(lt(2026, 12, 20, 22, 0), [], running=True)
+        ola = s["players"][0]
+        self.assertEqual((ola["name"], ola["sessions"], ola["total"]), ("Ola", 2, 3 * 3600))
+        self.assertEqual((ola["today"], ola["week"]), (3600, 3600))
+        self.assertEqual(ola["first_seen"], lt(2026, 12, 10, 10, 0))
+        self.assertEqual(len(s["hourly"]), 24)
+        days = s["hourly_days"]
+        self.assertAlmostEqual(s["hourly"][10], round(1 / days, 3), places=3)
+        self.assertAlmostEqual(s["hourly"][18], round(0.5 / days, 3), places=3)
+        self.assertEqual(s["hourly"][3], 0)
+
+    def test_old_sessions_folded_into_totals(self):
+        self.gz("2026-01-02-1.log.gz", ["[10:00:00] [Server thread/INFO]: Ola joined the game",
+                                         "[11:00:00] [Server thread/INFO]: Ola left the game"], lt(2026, 1, 3, 8, 0))
+        st = web.PlayerStats(self.idx, self.logs)
+        st.refresh(now=lt(2026, 12, 20, 12, 0))
+        p = st.players["ola"]
+        self.assertEqual((p["s"], p["old"]), ([], [3600, 1]))
+        self.assertEqual(st.summary(lt(2026, 12, 20, 12, 0), [], False)["players"][0]["total"], 3600)
+
+    def test_corrupt_index_rebuilt(self):
+        os.makedirs(os.path.dirname(self.idx))
+        with open(self.idx, "w") as f:
+            f.write("{nie json")
+        self.latest(self.RUN1, lt(2026, 12, 20, 21, 31))
+        st = self.stats()
+        self.assertIn("kuba", st.players)
+        self.assertTrue(os.path.exists(self.idx + ".corrupt"))
+
+
+
+# ------------------------------------------------------------------ kreator ---
+class SetupWizardTests(unittest.TestCase):
+    setUpClass = classmethod(EndToEndTests.setUpClass.__func__)
+    tearDownClass = classmethod(EndToEndTests.tearDownClass.__func__)
+    req = EndToEndTests.req
+    login = EndToEndTests.login
+    CODE = "AB2C-DX9Z"
+
+    def setUp(self):
+        reset_auth()
+        self.d = tempfile.mkdtemp()
+        self.flag = os.path.join(self.d, "setup-pending")
+        self.codef = os.path.join(self.d, "setup-code")
+        self.state = os.path.join(self.d, "state")
+        os.makedirs(os.path.join(self.state, "upload"))
+        with open(self.flag, "w") as f:
+            f.write("")
+        with open(self.codef, "w") as f:
+            f.write(hashlib.sha256(b"AB2CDX9Z").hexdigest() + "\n")
+        self.patches = [mock.patch.object(web, "SETUP_FLAG", self.flag), mock.patch.object(web, "SETUP_CODE_FILE", self.codef),
+                        mock.patch.object(web, "SETUP_FILE", os.path.join(self.d, "setup.json")),
+                        mock.patch.dict(web.CONF, {"STATE": self.state})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        shutil.rmtree(self.d, ignore_errors=True)
+        reset_auth()
+
+    def claim(self, code=None, user="szef", pw="bardzo-tajne-haslo"):
+        return self.req("POST", "/api/setup/claim", {"code": code or self.CODE, "user": user, "password": pw})
+
+    # --- flaga i kod
+    def test_no_flag_means_no_wizard(self):
+        os.remove(self.flag)
+        self.assertEqual(self.req("GET", "/api/setup/state")[1], {"pending": False, "claimed": True})
+        self.assertEqual(self.claim()[0], 409)
+        self.assertFalse(os.path.exists(web.USERS_FILE))
+
+    def test_pending_without_accounts_only_setup_endpoints(self):
+        self.assertEqual(self.req("GET", "/api/setup/state")[1], {"pending": True, "claimed": False})
+        for path in ("/api/me", "/api/status", "/api/setup/info", "/api/players/stats"):
+            self.assertEqual(self.req("GET", path)[0], 401, path)
+        self.assertEqual(self.req("POST", "/api/setup/install", {"choices": {}})[0], 401)
+        self.assertEqual(self.req("POST", "/api/setup/claim", {"code": self.CODE}, xgtnh=False)[0], 403)   # CSRF
+
+    def test_claim_normalizes_code_creates_admin_once(self):
+        st, body, sc = self.claim(code=" ab2c dx9z ")
+        self.assertEqual((st, body["role"]), (200, "admin"), body)
+        ck = sc.split(";")[0]
+        me = self.req("GET", "/api/me", cookie=ck)[1]
+        self.assertEqual((me["user"], me["role"], me["setup"]), ("szef", "admin", True))
+        self.assertEqual(web.load_users()["szef"]["role"], "admin")
+        self.assertEqual(self.req("GET", "/api/setup/state")[1]["claimed"], True)
+        st, body, _ = self.claim(user="drugi")                  # kod zużyty: konto już jest
+        self.assertEqual(st, 409)
+        self.assertEqual(sorted(web.load_users()), ["szef"])
+        self.assertTrue(any(a["action"] == "setup/claim" and a["ok"] for a in web.AUDIT))
+
+    def test_wrong_code_rejected_and_rate_limited(self):
+        codes = [self.claim(code="AAAA-BBBB")[0] for _ in range(11)]
+        self.assertEqual(codes[0], 401)
+        self.assertEqual(codes[-1], 429)
+        self.assertEqual(self.claim()[0], 429)                   # blokada IP obejmuje też dobry kod
+        self.assertFalse(os.path.exists(web.USERS_FILE))
+
+    def test_missing_or_garbage_code_file(self):
+        os.remove(self.codef)
+        self.assertEqual(self.claim()[0], 401)
+        web.FAILS.clear()
+        with open(self.codef, "w") as f:
+            f.write("nie-hash")
+        self.assertEqual(self.claim()[0], 401)
+        self.assertEqual(self.claim(code="")[0], 401)
+
+    def test_bad_account_data_does_not_consume_code(self):
+        self.assertEqual(self.claim(pw="krotkie")[0], 400)
+        self.assertEqual(self.claim(user="Zły Login")[0], 400)
+        self.assertEqual(self.claim()[0], 200)
+
+    def test_start_blocked_while_pending_and_roles(self):
+        ck = self.claim()[2].split(";")[0]
+        st, body, _ = self.req("POST", "/api/action", {"action": "start"}, cookie=ck)
+        self.assertEqual(st, 423, body)
+        users = web.load_users()
+        web.user_add(users, "ola", "viewer", "ola-password-123")
+        web.user_add(users, "kuba", "operator", "kuba-password-123")
+        web.save_users(users)
+        for who in ("ola", "kuba"):
+            c = self.login(who)
+            self.assertEqual(self.req("GET", "/api/setup/info", cookie=c)[0], 403, who)
+            self.assertEqual(self.req("POST", "/api/setup/install", {"choices": {}}, cookie=c)[0], 403, who)
+            self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "start"}, cookie=c)[0], 403, who)
+        self.assertEqual(self.req("GET", "/api/setup/info", cookie=ck)[0], 200)
+
+    def test_versions_from_gtnh(self):
+        ck = self.claim()[2].split(";")[0]
+        with mock.patch.object(web, "gtnh", return_value=(0, "2.8.4\n2.8.3\njunk line\n2.8.0\n")) as g:
+            st, body, _ = self.req("GET", "/api/setup/versions?beta=1", cookie=ck)
+        self.assertEqual((st, body["versions"]), (200, ["2.8.4", "2.8.3", "2.8.0"]))
+        self.assertEqual(g.call_args[0], ("versions", "--beta"))
+        with mock.patch.object(web, "gtnh", return_value=(1, "✘ no network")):
+            self.assertEqual(self.req("GET", "/api/setup/versions", cookie=ck)[0], 502)
+
+    # --- wybory
+    def choices(self, **kw):
+        c = {"eula": True, "version": "2.8.4", "heap": "8G",
+             "props": {"motd": "Mój serwer", "max-players": "10", "gamemode": "0", "difficulty": "2", "server-port": "25588"},
+             "world": {"mode": "new", "seed": "gtnh", "type": "RWG"},
+             "whitelist": ["Steve", "Kuba", "steve"], "ops": ["Steve"], "rcon": True,
+             "schedule": {"backup": "*-*-* 05:00:00", "update": "off"}}
+        c.update(kw)
+        return c
+
+    def test_validate_plan(self):
+        plan = web.setup_validate(self.choices())
+        self.assertEqual(plan["version"], "2.8.4")
+        self.assertEqual(plan["conf"], {"HEAP": "8G"})
+        self.assertEqual(plan["props"]["level-type"], "RWG")
+        self.assertEqual(plan["props"]["server-port"], "25588")
+        self.assertEqual(plan["props"]["white-list"], "true")
+        self.assertEqual(plan["players"], {"whitelist": ["Steve", "Kuba"], "ops": ["Steve"]})
+        plan = web.setup_validate(self.choices(world={"mode": "new", "type": ""}))
+        self.assertNotIn("level-type", plan["props"])           # zostaje typ z paczki (rwg2_continents)
+        bad = [dict(eula=False), dict(version="latest; rm"), dict(heap="dużo"),
+               dict(props={"server-port": "80"}), dict(props={"max-players": "0"}), dict(props={"motd": "a\nb"}),
+               dict(world={"mode": "new", "type": "MOON"}), dict(world={"mode": "import", "upload": "x"}),
+               dict(whitelist=["zły nick!"]), dict(schedule={"backup": "$(reboot)"}),
+               dict(trust_proxy=True, proxy_from=""), dict(trust_proxy=True, proxy_from="nie-ip")]
+        for b in bad:
+            with self.assertRaises(web.ApiError, msg=str(b)):
+                web.setup_validate(self.choices(**b))
+        with mock.patch.dict(web.CONF, {"WEB_PORT": "25588"}):
+            with self.assertRaises(web.ApiError):
+                web.setup_validate(self.choices())
+
+    def test_install_job_sequence(self):
+        ck = self.claim()[2].split(";")[0]
+        calls, sets = [], []
+        srv = os.path.join(self.d, "server")
+        os.makedirs(srv)
+
+        def stream(args, log):
+            calls.append(tuple(args))
+            if args[:2] == ["-y", "update"]:
+                with open(os.path.join(self.state, "version"), "w") as f:
+                    f.write("2.8.4\n")
+            if args == ["setup", "finish"]:
+                os.remove(self.flag)
+            log("ok")
+            return 0
+        with mock.patch.object(web, "setup_stream", side_effect=stream), \
+                mock.patch.object(web, "gtnh", side_effect=lambda *a, **k: (sets.append(a), (0, "✔ ok"))[1]), \
+                mock.patch.object(web, "start_players_apply"), \
+                mock.patch.dict(web.CONF, {"SERVER_DIR": srv}):
+            st, body, _ = self.req("POST", "/api/setup/install", {"choices": self.choices()}, cookie=ck)
+            self.assertEqual(st, 200, body)
+            for _ in range(200):
+                if not web.JOB.running:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(web.JOB.rc, 0, web.JOB.output)
+            p = web.server_props()
+        self.assertEqual(calls, [("-y", "update", "2.8.4"), ("eula", "accept"), ("setup", "finish")])
+        self.assertIn(("set", "HEAP", "8G"), sets)
+        self.assertIn(("schedule", "backup", "*-*-* 05:00:00"), sets)
+        self.assertIn(("schedule", "update", "off"), sets)
+        self.assertEqual((web.prop_decode(p["motd"]), p["level-seed"], p["level-type"], p["enable-rcon"]), ("Mój serwer", "gtnh", "RWG", "true"))
+        self.assertTrue(p["rcon.password"])
+        d = web.setup_load()
+        self.assertEqual(d["players"], {"whitelist": ["Steve", "Kuba"], "ops": ["Steve"]})
+        self.assertTrue(d["finished"])
+        self.assertEqual(self.req("POST", "/api/setup/install", {"choices": self.choices()}, cookie=ck)[0], 409)
+
+    def test_players_applied_after_first_start(self):
+        web.setup_update(players={"whitelist": ["Steve", "Kuba"], "ops": ["Steve"]}, players_applied=False)
+        os.remove(self.flag)
+        sent = []
+        with mock.patch.object(web.METRICS, "snapshot", return_value=({"ready": True}, [], [])), \
+                mock.patch.object(web, "server_cmd", side_effect=lambda c: (sent.append(c), (True, "", "rcon"))[1]):
+            web.setup_apply_players(wait=5, poll=0)
+            web.setup_apply_players(wait=5, poll=0)              # drugi raz nic: już zrobione
+        self.assertEqual(sent, ["whitelist add Steve", "whitelist add Kuba", "op Steve"])
+        self.assertTrue(web.setup_load()["players_applied"])
+
+    # --- wysyłka świata
+    def test_chunked_upload_resume_and_finish(self):
+        ck = self.claim()[2].split(";")[0]
+        data = os.urandom(300_000)
+        st, body, _ = self.req("POST", "/api/setup/upload", {"op": "start", "name": "moj swiat.tar.zst", "size": len(data)}, cookie=ck)
+        self.assertEqual(st, 200, body)
+        uid = body["id"]
+
+        def put(off, chunk):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request("PUT", f"/api/setup/upload?id={uid}&offset={off}", body=chunk,
+                      headers={"X-GTNH": "1", "Cookie": ck, "Content-Length": str(len(chunk))})
+            r = c.getresponse()
+            out = json.loads(r.read() or b"{}")
+            c.close()
+            return r.status, out
+        self.assertEqual(put(0, data[:100_000]), (200, {"ok": True, "received": 100_000}))
+        st, body = put(0, data[:100_000])                        # powtórka po zerwaniu: serwer mówi, skąd wznowić
+        self.assertEqual((st, body["received"]), (409, 100_000))
+        self.assertEqual(self.req("GET", "/api/setup/info", cookie=ck)[1]["upload"]["received"], 100_000)
+        self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "finish", "id": uid}, cookie=ck)[0], 409)
+        self.assertEqual(put(100_000, data[100_000:])[0], 200)
+        self.assertEqual(put(300_000, b"x")[0], 409)              # nic ponad zadeklarowany rozmiar
+        self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "finish", "id": uid}, cookie=ck)[0], 200)
+        dst = os.path.join(self.state, "upload", f"world-{uid}.tar.zst")
+        self.assertTrue(re.match(r"^world-[A-Za-z0-9._-]{1,100}\.(zip|tgz|tar\.gz|tar\.zst)$", os.path.basename(dst)))
+        with open(dst, "rb") as f:
+            self.assertEqual(f.read(), data)
+        plan = web.setup_validate(self.choices(world={"mode": "import", "upload": uid}))
+        self.assertEqual(plan["world"], dst)
+        self.assertNotIn("level-seed", plan["props"])
+
+    def test_upload_rejects_bad_files_and_no_space(self):
+        ck = self.claim()[2].split(";")[0]
+        self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "start", "name": "swiat.rar", "size": 10}, cookie=ck)[0], 400)
+        self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "start", "name": "s.zip", "size": 0}, cookie=ck)[0], 400)
+        with mock.patch.object(web, "disk_free", return_value=1000):
+            st, body, _ = self.req("POST", "/api/setup/upload", {"op": "start", "name": "s.zip", "size": 1000}, cookie=ck)
+        self.assertEqual(st, 507, body)
+        st, body, _ = self.req("POST", "/api/setup/upload", {"op": "start", "name": "s.zip", "size": 10}, cookie=ck)
+        self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "finish", "id": "0" * 24}, cookie=ck)[0], 404)
+        self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "cancel", "id": body["id"]}, cookie=ck)[0], 200)
+        self.assertEqual(os.listdir(os.path.join(self.state, "upload")), [])
+        st, body, _ = self.req("POST", "/api/setup/upload", {"op": "start", "name": "s.zip", "size": "abc"}, cookie=ck)
+        self.assertEqual((st, body["error"]), (400, "nieprawidłowy rozmiar"))
+
+    def test_upload_and_draft_refused_during_install_and_after_finish(self):
+        ck = self.claim()[2].split(";")[0]
+        st, body, _ = self.req("POST", "/api/setup/upload", {"op": "start", "name": "s.zip", "size": 10}, cookie=ck)
+        uid = body["id"]
+        with mock.patch.object(web.JOB, "running", True), mock.patch.object(web.JOB, "name", "setup"):
+            self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "start", "name": "t.zip", "size": 10}, cookie=ck)[0], 409)
+            self.assertEqual(self.req("POST", "/api/setup/upload", {"op": "cancel", "id": uid}, cookie=ck)[0], 409)
+        self.assertEqual(web.setup_load()["upload"]["id"], uid)   # poprzednia wysyłka nietknięta
+        self.assertEqual(self.req("POST", "/api/setup/draft", {"draft": {"a": 1}}, cookie=ck)[0], 200)
+        os.remove(self.flag)
+        self.assertEqual(self.req("POST", "/api/setup/draft", {"draft": {"a": 2}}, cookie=ck)[0], 409)
+        self.assertEqual(web.setup_load()["draft"], {"a": 1})
+
+    def test_slow_chunk_does_not_block_wizard(self):
+        ck = self.claim()[2].split(";")[0]
+        uid = self.req("POST", "/api/setup/upload", {"op": "start", "name": "s.zip", "size": 1000}, cookie=ck)[1]["id"]
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        try:
+            sock.sendall((f"PUT /api/setup/upload?id={uid}&offset=0 HTTP/1.1\r\nHost: x\r\nX-GTNH: 1\r\nCookie: {ck}\r\n"
+                          "Content-Length: 1000\r\n\r\n").encode() + b"x" * 10)     # klient „zawisł” w połowie
+            time.sleep(0.3)
+            t = time.time()
+            self.assertEqual(self.req("POST", "/api/setup/draft", {"draft": {"a": 1}}, cookie=ck)[0], 200)
+            self.assertLess(time.time() - t, 2)
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)  # drugi pisarz tej samej części: odmowa
+            c.request("PUT", f"/api/setup/upload?id={uid}&offset=0", body=b"y" * 10,
+                      headers={"X-GTNH": "1", "Cookie": ck, "Content-Length": "10"})
+            self.assertEqual(c.getresponse().status, 409)
+            c.close()
+            sock.shutdown(socket.SHUT_WR)                       # klient się rozłącza: serwer zostawia 10 bajtów
+            self.assertIn(b" 400 ", sock.recv(4096))
+        finally:
+            sock.close()
+        self.assertEqual(self.req("GET", "/api/setup/info", cookie=ck)[1]["upload"]["received"], 10)
+
+    def test_install_cleans_upload_leftovers_and_log_is_english(self):
+        ck = self.claim()[2].split(";")[0]
+        self.req("POST", "/api/setup/upload", {"op": "start", "name": "s.zip", "size": 10}, cookie=ck)
+        srv = os.path.join(self.d, "server")
+        os.makedirs(srv)
+        lines = []
+
+        def stream(args, log):
+            if args == ["setup", "finish"]:
+                os.remove(self.flag)
+            return 0
+        with mock.patch.object(web, "setup_stream", side_effect=stream), \
+                mock.patch.object(web, "gtnh", return_value=(0, "")), \
+                mock.patch.object(web, "start_players_apply"), \
+                mock.patch.dict(web.CONF, {"SERVER_DIR": srv}):
+            web.setup_install(web.setup_validate(self.choices()), lines.append)
+            with self.assertRaises(RuntimeError) as e:
+                stream_fail = mock.patch.object(web, "setup_stream", return_value=3)
+                with stream_fail:
+                    web.setup_install(web.setup_validate(self.choices(version="2.8.5")), lines.append)
+        self.assertNotIn("upload", web.setup_load())
+        self.assertEqual([n for n in os.listdir(os.path.join(self.state, "upload")) if n.endswith(".part")], [])
+        lines.append("✘ " + str(e.exception))
+        with mock.patch.object(web, "ui_lang", return_value="en"):
+            for ln in lines:
+                en = web.tr_line(ln)
+                self.assertFalse(re.search(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]|nie udało|Instalacja|Gotowe|zapisany", en), en)
+
+    def test_claim_refuses_damaged_users_file(self):
+        with open(web.USERS_FILE, "w") as f:
+            f.write("{ uszkodzony")
+        self.assertEqual(self.claim()[0], 409)
+        with open(web.USERS_FILE) as f:
+            self.assertEqual(f.read(), "{ uszkodzony")
+
 
 if __name__ == "__main__":
     unittest.main()

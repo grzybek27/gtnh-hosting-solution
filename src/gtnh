@@ -263,6 +263,7 @@ countdown() {
 
 server_start() {
   need_root
+  setup_guard
   if running; then info "$(_t 'Server is already running.')"; return 0; fi
   [[ -n $(state_get version) ]] || die "$(_t 'Server is not installed (run: gtnh update).')"
   j_init
@@ -494,6 +495,7 @@ jvm_build_args() {
 
 # ------------------------------------------------------- internal (systemd) --
 cmd__pre_start() {
+  setup_guard
   grep -qs '^eula=true' "$SERVER_DIR/eula.txt" \
     || die "$(_t 'Minecraft EULA not accepted (gtnh eula accept).')"
   [[ -x $(java_home)/bin/java ]] || die "$(_t 'Java %s is missing — run: gtnh java update' "$(java_for_version)")"
@@ -563,6 +565,44 @@ newest_prerelease() {
     [[ -n $last ]] && { echo "$last"; return 0; }
   done
   return 1
+}
+# Installable versions, newest first: every patch of the last 3 minor
+# releases (Java 17+ packs) and, with --beta, the RCs/betas of the next one.
+# The download server has no listing: patches are probed until the first gap.
+# Cached for an hour (state/versions.cache, versions-beta.cache).
+cmd_versions() {
+  local beta=0 sfx="" cache latest maj min m t
+  [[ ${1:-} == --beta ]] && { beta=1; sfx=-beta; }
+  cache="$STATE/versions$sfx.cache"
+  if [[ -f $cache && ! -L $cache && -s $cache ]] && (( $(date +%s) - $(stat -c %Y "$cache") < 3600 )); then
+    cat "$cache"; return 0
+  fi
+  latest=$(curl -fsSL --retry 2 --max-time 30 "$DOWNLOADS_PAGE" 2>/dev/null \
+    | grep -oE 'GT_New_Horizons_[0-9][^_"/<> ]*_Server_Java_17[-_][0-9]+\.zip' \
+    | sed -nE 's/^GT_New_Horizons_([0-9]+\.[0-9]+\.[0-9]+)_Server_.*/\1/p' | sort -uV | tail -n1 || true)
+  [[ -n $latest ]] || die "$(_t 'Cannot reach %s — check the network.' "$DOWNLOADS_PAGE")"
+  IFS=. read -r maj min _ <<<"$latest"
+  t=$(mktemp -d)
+  for (( m = min; m >= 0 && m > min - 3; m-- )); do
+    ( local p; for (( p = 0; p <= 30; p++ )); do
+        pack_probe "$maj.$m.$p" >/dev/null && echo "$maj.$m.$p" || { (( p == 0 )) && continue; break; }
+      done > "$t/s$m" ) &
+  done
+  if (( beta )); then
+    local kind
+    for kind in RC beta; do
+      ( local k; for (( k = 1; k <= 15; k++ )); do
+          pack_probe "$maj.$((min + 1)).0-$kind-$k" betas >/dev/null && echo "$maj.$((min + 1)).0-$kind-$k" || break
+        done > "$t/b$kind" ) &
+    done
+  fi
+  wait
+  # newest first: RCs, then betas (both before the next minor), then releases
+  local out; out=$(sort -rV "$t"/bRC 2>/dev/null; sort -rV "$t"/bbeta 2>/dev/null; cat "$t"/s* 2>/dev/null | sort -rV); rm -rf "$t"
+  [[ -n $out ]] || die "$(_t 'Cannot reach %s — check the network.' "$PACK_BASE_URL")"
+  printf '%s\n' "$out"
+  [[ $EUID -eq 0 ]] && { printf '%s\n' "$out" | safe_write "$cache" 0664 2>/dev/null || true; }
+  return 0
 }
 resolve_target() {
   local arg=${1:-}
@@ -1041,7 +1081,8 @@ update_report() {
     grep -E '^[+-]' "$t/diff" | head -n 25 | sed 's/^/    /' || true
     (( na + nr > 25 )) && info "    $(_t '… and %s more (full list below)' "$(( na + nr - 25 ))")"
   else
-    info "$(_t 'Pack mods: %s (no pack %s to compare with)' "$(wc -l < "$t/new")" "$from")"
+    if [[ -n $from ]]; then info "$(_t 'Pack mods: %s (no pack %s to compare with)' "$(wc -l < "$t/new")" "$from")"
+    else info "$(_t 'Pack mods: %s' "$(wc -l < "$t/new")")"; fi
     : > "$t/diff"
   fi
 
@@ -1168,6 +1209,7 @@ cmd_update() {
       *) target=$1 ;;
     esac; shift
   done
+  setup_pending && nostart=1   # the wizard starts the server (gtnh setup finish)
   local cur; cur=$(state_get version || true)
   resolve_target "$target"
   local final=$T_VER
@@ -1712,7 +1754,7 @@ cmd_web() {
       [[ -f /etc/systemd/system/gtnh-web.service ]] || write_units
       mkdir -p "$(dirname "$WEB_USERS")"; chmod 700 "$(dirname "$WEB_USERS")"
       id gtnh-web &>/dev/null && chown gtnh-web:"$GTNH_USER" "$(dirname "$WEB_USERS")"
-      [[ -e $WEB_USERS ]] || { web_py init && info "$(_t 'Login and password: %s' /root/gtnh-web.creds)"; }
+      setup_pending || [[ -e $WEB_USERS ]] || { web_py init && info "$(_t 'Login and password: %s' /root/gtnh-web.creds)"; }
       systemctl enable --now gtnh-web.service >/dev/null 2>&1
       ok "$(_t 'Web panel: %s' "$(web_url)")" ;;
     disable)
@@ -1738,6 +1780,153 @@ cmd_eula() {
     accept) mkdir -p "$SERVER_DIR"; printf '# https://aka.ms/MinecraftEULA\neula=true\n' | safe_write "$SERVER_DIR/eula.txt"
             chown "$GTNH_USER:" "$SERVER_DIR/eula.txt" 2>/dev/null || true; ok "$(_t 'EULA accepted.')" ;;
     *) cat "$SERVER_DIR/eula.txt" 2>/dev/null || { _t 'no eula.txt'; echo; } ;;
+  esac
+}
+
+# ------------------------------------------------------------ first setup --
+# A fresh install starts in "setup pending": the installer sets up only the
+# manager and the panel; the first-setup wizard in the panel (opened with a
+# one-time code) installs the chosen GTNH version, sets up the world and
+# finishes with `gtnh setup finish`. Until then the server never starts.
+# Existing installations never get the flag (only the installer sets it).
+SETUP_FLAG=/etc/gtnh/setup-pending          # root-owned dir: the group cannot fake or drop it
+SETUP_CODE_FILE=/etc/gtnh/web/setup-code    # sha256 of the normalised code, read by the panel
+SETUP_CODE_TXT=/root/gtnh-setup.txt         # the code itself, for the admin on the console
+setup_pending() { [[ -e $SETUP_FLAG ]]; }
+setup_guard() {
+  setup_pending || return 0
+  [[ -e $WEB_USERS ]] && die "$(_t 'First setup is not finished: log in to the web panel and complete the wizard (%s).' "$(web_url)")"
+  die "$(_t 'First setup is not finished: open the web panel and complete the wizard (%s). Setup code: gtnh setup code' "$(web_url)")"
+}
+setup_new_code() {
+  local abc=ABCDEFGHJKLMNPQRSTUVWXYZ23456789 c="" b
+  # 256 is a multiple of 32: every character is equally likely
+  for b in $(od -An -N8 -tu1 /dev/urandom); do c+=${abc:b%32:1}; done
+  (( ${#c} == 8 )) || die "$(_t 'Cannot read %s' /dev/urandom)"
+  install -d -m 0700 "$(dirname "$SETUP_CODE_FILE")"
+  id "$WEB_USER" >/dev/null 2>&1 && chown "$WEB_USER:$GTNH_USER" "$(dirname "$SETUP_CODE_FILE")"
+  printf '%s\n' "$(printf '%s' "$c" | sha256sum | cut -d' ' -f1)" | safe_write "$SETUP_CODE_FILE" 0640
+  id "$WEB_USER" >/dev/null 2>&1 && chown "$WEB_USER:$GTNH_USER" "$SETUP_CODE_FILE"
+  ( umask 077; printf '%s\n%s\n' "$(web_url)" "${c:0:4}-${c:4:4}" > "$SETUP_CODE_TXT" )
+  SETUP_CODE="${c:0:4}-${c:4:4}"
+}
+cmd_setup() {
+  case ${1:-status} in
+    status)
+      if setup_pending; then echo pending; else echo "done"; fi ;;
+    begin)   # installer only
+      need_root
+      [[ -z $(state_get version || true) ]] || die "$(_t 'GTNH is already installed: first setup is only for new installations.')"
+      [[ -e $WEB_USERS ]] && die "$(_t 'Panel accounts already exist: first setup is only for new installations.')"
+      mkdir -p "$(dirname "$SETUP_FLAG")"
+      : > "$SETUP_FLAG"; chmod 0644 "$SETUP_FLAG"
+      setup_new_code
+      info "$(_t 'Open the panel: %s' "$(web_url)")"
+      info "$(_t 'Setup code: %s' "$SETUP_CODE")" ;;
+    code)    # lost the code: a new one replaces it
+      need_root
+      setup_pending || die "$(_t 'First setup is already finished.')"
+      [[ -e $WEB_USERS ]] && die "$(_t 'The admin account is already created: log in to the panel to continue the wizard (gtnh web user passwd LOGIN resets the password).')"
+      setup_new_code
+      info "$(_t 'Open the panel: %s' "$(web_url)")"
+      ok "$(_t 'Setup code: %s' "$SETUP_CODE")" ;;
+    finish)  # last step of the wizard
+      need_root
+      setup_pending || { ok "$(_t 'First setup is already finished.')"; return 0; }
+      [[ -n $(state_get version || true) ]] || die "$(_t 'GTNH is not installed yet.')"
+      grep -qs '^eula=true' "$SERVER_DIR/eula.txt" || die "$(_t 'Minecraft EULA not accepted (gtnh eula accept).')"
+      [[ $(web_py count 2>/dev/null || echo 0) =~ ^[1-9] ]] || die "$(_t 'No panel account exists yet.')"
+      rm -f -- "$SETUP_FLAG" "$SETUP_CODE_FILE" "$SETUP_CODE_TXT"
+      ok "$(_t 'First setup finished.')"
+      server_start ;;
+    *) die "$(_t 'Usage: gtnh setup [status | code | finish]')" ;;
+  esac
+}
+
+# Imports a world from an archive (.zip, .tar.gz/.tgz, .tar.zst). Everything
+# that touches the archive runs as $GTNH_USER: a crafted archive can do no
+# more than that user already can. The directory holding level.dat becomes
+# the world (level-name from server.properties).
+#
+# Zips are unpacked by Python, not unzip: Windows zips (PowerShell
+# Compress-Archive) use backslashes and odd permission bits. Names are
+# normalised, permissions ignored; absolute paths, .. and symlinks refused.
+WORLD_UNZIP_PY='
+import os, shutil, stat, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(src) as z:
+    for i in z.infolist():
+        n = i.filename.replace(chr(92), "/")
+        parts = [p for p in n.split("/") if p not in ("", ".")]
+        if n.startswith("/") or ".." in parts or (parts and ":" in parts[0]):
+            sys.exit("unsafe path in archive: " + i.filename)
+        if not parts:
+            continue
+        if stat.S_ISLNK(i.external_attr >> 16):
+            sys.exit("symlink in archive: " + i.filename)
+        out = os.path.join(dst, *parts)
+        if n.endswith("/"):
+            os.makedirs(out, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with z.open(i) as r, open(out, "wb") as w:
+            shutil.copyfileobj(r, w, 1 << 20)
+'
+# Never stops the script: the caller still says why the import failed.
+world_import_clean() {
+  runuser -u "$GTNH_USER" -- chmod -R u+rwX -- "$1" 2>/dev/null || true
+  runuser -u "$GTNH_USER" -- rm -rf -- "$1" 2>/dev/null || true
+  [[ ! -e $1 ]] || rm -rf --one-file-system -- "$1" 2>/dev/null || true
+}
+world_import() {  # <archive> [--replace]
+  need_root
+  local f=${1:-} replace=0 wd tmp src old="" n
+  [[ ${2:-} == --replace ]] && replace=1
+  setup_pending && replace=1   # wizard: whatever is there was never played on
+  [[ -n $f && -f $f && ! -L $f ]] || die "$(_t 'Not a file: %s' "$f")"
+  running && die "$(_t 'Stop the server first.')"
+  [[ -d $SERVER_DIR ]] || install -d -o "$GTNH_USER" -g "$GTNH_USER" -m 2770 "$SERVER_DIR"
+  wd=$(world_dir)
+  if [[ -e $wd || -L $wd ]] && (( ! replace )); then
+    die "$(_t 'A world already exists: %s (--replace moves it aside)' "$wd")"
+  fi
+  local -a x
+  case $f in
+    *.zip) x=(python3 -I -c "$WORLD_UNZIP_PY" "$f") ;;
+    *.tar.gz|*.tgz) x=(tar -xzf "$f" --no-same-owner --no-same-permissions -C) ;;
+    *.tar.zst) x=(tar --zstd -xf "$f" --no-same-owner --no-same-permissions -C) ;;
+    *) die "$(_t 'Unsupported archive (zip, tar.gz, tgz, tar.zst): %s' "$f")" ;;
+  esac
+  tmp=$(mktemp -d "$SERVER_DIR/.world-import.XXXXXX")
+  chown "$GTNH_USER:$GTNH_USER" "$tmp" 2>/dev/null || true
+  info "$(_t 'Unpacking %s…' "${f##*/}")"
+  if ! runuser -u "$GTNH_USER" -- "${x[@]}" "$tmp"; then
+    world_import_clean "$tmp"; die "$(_t 'Cannot unpack %s' "${f##*/}")"
+  fi
+  # archives may carry directories without the x bit: make the tree usable
+  runuser -u "$GTNH_USER" -- chmod -R u+rwX -- "$tmp" 2>/dev/null || true
+  # shallowest level.dat; find never follows symlinks
+  src=$(find "$tmp" -maxdepth 4 -type f -name level.dat -printf '%d %h\n' | sort -n | head -n1 | cut -d' ' -f2-)
+  if [[ -z $src || -L $src ]]; then
+    world_import_clean "$tmp"; die "$(_t 'No level.dat in the archive: is it a Minecraft world?')"
+  fi
+  if [[ -e $wd || -L $wd ]]; then
+    old="$wd.replaced-$(date +%Y%m%d-%H%M%S)"
+    runuser -u "$GTNH_USER" -- mv -T -- "$wd" "$old" || { world_import_clean "$tmp"; die "$(_t 'Cannot move the world into place.')"; }
+  fi
+  # as the server user: the tree is theirs, so root never renames through a path they could swap
+  runuser -u "$GTNH_USER" -- mv -T -- "$src" "$wd" || { world_import_clean "$tmp"; die "$(_t 'Cannot move the world into place.')"; }
+  world_import_clean "$tmp"
+  runuser -u "$GTNH_USER" -- chmod -R g+rwX -- "$wd" 2>/dev/null || true
+  n=$(du -sh --apparent-size -- "$wd" 2>/dev/null | cut -f1)
+  ok "$(_t 'World imported: %s (%s)' "$wd" "${n:-?}")"
+  [[ -n $old ]] && info "$(_t 'The previous world was moved to %s' "$old")"
+  return 0
+}
+cmd_world() {
+  case ${1:-} in
+    import) shift; world_import "$@" ;;
+    *) die "$(_t 'Usage: gtnh world import FILE.zip|.tar.gz|.tar.zst [--replace]')" ;;
   esac
 }
 
@@ -1989,6 +2178,8 @@ After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600
 StartLimitBurst=4
+# first-setup wizard not finished: skip quietly (no failure, no restart loop)
+ConditionPathExists=!/etc/gtnh/setup-pending
 
 [Service]
 Type=simple
@@ -2356,6 +2547,9 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — menedżer serwera GT New Horizons
   jvm                          pokaż pełną linię uruchomienia JVM
   set KLUCZ WARTOŚĆ            zmień ustawienie w $CONF_FILE
   web [show | enable | disable | users | user add|passwd|role|disable|enable|del LOGIN]   panel WWW (port 8080, konta z rolami)
+  setup [status | code | finish]   pierwsza konfiguracja (kreator w panelu; code = nowy kod)
+  versions [--beta]            wersje GTNH do zainstalowania
+  world import PLIK [--replace]   import świata (.zip, .tar.gz, .tar.zst)
   support-bundle [--anonymize]  paczka diagnostyczna do zgłoszenia błędu (bez haseł)
   self-update [--channel stable|main] [--version X] [--force]   podpisana aktualizacja narzędzia
   eula accept | cleanup | version
@@ -2387,6 +2581,9 @@ ${C_BOLD}gtnh $GTNH_CLI_VERSION${C_0} — GT New Horizons server manager
   jvm                          show the full JVM command line
   set KEY VALUE                change a setting in $CONF_FILE
   web [show | enable | disable | users | user add|passwd|role|disable|enable|del LOGIN]   web panel (port 8080, accounts with roles)
+  setup [status | code | finish]   first setup (wizard in the panel; code = new code)
+  versions [--beta]            installable GTNH versions
+  world import FILE [--replace]   import a world (.zip, .tar.gz, .tar.zst)
   support-bundle [--anonymize]  diagnostic bundle for bug reports (no passwords)
   self-update [--channel stable|main] [--version X] [--force]   signed tool update
   eula accept | cleanup | version
@@ -2424,6 +2621,9 @@ main() {
     jvm) cmd_jvm ;;
     set) cmd_set "$@" ;;
     eula) cmd_eula "$@" ;;
+    setup) cmd_setup "$@" ;;
+    world) cmd_world "$@" ;;
+    versions) cmd_versions "$@" ;;
     web) cmd_web "$@" ;;
     doctor) cmd_doctor ;;
     cleanup) cmd_cleanup ;;
@@ -2538,6 +2738,7 @@ PL_MSG+=(
   ['Pack mods: %s new, %s removed, %s updated']='Mody w paczce: %s nowych, %s usuniętych, %s zaktualizowanych'
   ['… and %s more (full list below)']='… i %s więcej (pełna lista niżej)'
   ['Pack mods: %s (no pack %s to compare with)']='Mody w paczce: %s (brak paczki %s do porównania)'
+  ['Pack mods: %s']='Mody w paczce: %s'
   ["overlay/mods/%s: pack %s already ships %s. Two versions of a mod = crash. Remove yours: gtnh mods remove '%s'"]="overlay/mods/%s: paczka %s zawiera już %s. Dwie wersje moda = crash. Usuń swoją: gtnh mods remove '%s'"
   ["mods-disabled.txt: '%s' matches no mod in %s (removed or renamed)"]="mods-disabled.txt: '%s' nie pasuje do żadnego moda w %s (usunięty albo zmienił nazwę)"
   ['overlay/config/%s: pack %s no longer has this file (mod removed?)']='overlay/config/%s: paczka %s już nie ma tego pliku (mod usunięty?)'
@@ -2816,6 +3017,31 @@ PL_MSG+=(
   ['Rollback failed — check: gtnh status, gtnh backup list']='Wycofanie nie powiodło się — sprawdź: gtnh status, gtnh backup list'
   ['Server did not come back — check: gtnh logs']='Serwer nie wstał ponownie — sprawdź: gtnh logs'
   ['GTNH %s is a test release (beta/RC): expect bugs. An update backup is made first; gtnh rollback returns to the previous version with its world.']='GTNH %s to wydanie testowe (beta/RC): mogą być błędy. Najpierw powstaje kopia; gtnh rollback przywraca poprzednią wersję razem ze światem.'
+  ['First setup is not finished: open the web panel and complete the wizard (%s). Setup code: gtnh setup code']='Pierwsza konfiguracja nie jest skończona: otwórz panel WWW i przejdź kreator (%s). Kod konfiguracji: gtnh setup code'
+  ['GTNH is already installed: first setup is only for new installations.']='GTNH jest już zainstalowany: pierwsza konfiguracja jest tylko dla nowych instalacji.'
+  ['Panel accounts already exist: first setup is only for new installations.']='Konta panelu już istnieją: pierwsza konfiguracja jest tylko dla nowych instalacji.'
+  ['Open the panel: %s']='Otwórz panel: %s'
+  ['Setup code: %s']='Kod konfiguracji: %s'
+  ['First setup is already finished.']='Pierwsza konfiguracja jest już skończona.'
+  ['The admin account is already created: log in to the panel to continue the wizard (gtnh web user passwd LOGIN resets the password).']='Konto admina już istnieje: zaloguj się do panelu, żeby dokończyć kreator (gtnh web user passwd LOGIN zmienia hasło).'
+  ['GTNH is not installed yet.']='GTNH nie jest jeszcze zainstalowany.'
+  ['No panel account exists yet.']='Nie ma jeszcze żadnego konta panelu.'
+  ['First setup finished.']='Pierwsza konfiguracja skończona.'
+  ['Usage: gtnh setup [status | code | finish]']='Użycie: gtnh setup [status | code | finish]'
+  ['Not a file: %s']='To nie jest plik: %s'
+  ['Stop the server first.']='Najpierw zatrzymaj serwer.'
+  ['A world already exists: %s (--replace moves it aside)']='Świat już istnieje: %s (--replace odkłada go na bok)'
+  ['Unsupported archive (zip, tar.gz, tgz, tar.zst): %s']='Nieobsługiwane archiwum (zip, tar.gz, tgz, tar.zst): %s'
+  ['First setup is not finished: log in to the web panel and complete the wizard (%s).']='Pierwsza konfiguracja nie jest skończona: zaloguj się do panelu WWW i dokończ kreator (%s).'
+  ['Unpacking %s…']='Rozpakowuję %s…'
+  ['Cannot unpack %s']='Nie można rozpakować %s'
+  ['No level.dat in the archive: is it a Minecraft world?']='W archiwum nie ma level.dat: czy to na pewno świat Minecrafta?'
+  ['Cannot move the world into place.']='Nie można przenieść świata na miejsce.'
+  ['World imported: %s (%s)']='Świat zaimportowany: %s (%s)'
+  ['The previous world was moved to %s']='Poprzedni świat przeniesiono do %s'
+  ['Usage: gtnh world import FILE.zip|.tar.gz|.tar.zst [--replace]']='Użycie: gtnh world import PLIK.zip|.tar.gz|.tar.zst [--replace]'
+  ['Cannot reach %s — check the network.']='Brak połączenia z %s — sprawdź sieć.'
+  ['Cannot read %s']='Nie można odczytać %s'
 )
 
 # Sourcing (unit tests) only defines the functions.

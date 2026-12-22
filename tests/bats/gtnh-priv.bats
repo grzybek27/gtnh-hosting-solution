@@ -113,7 +113,6 @@ refused() { ARGS=("$@"); ARGV=("$@"); run validate; [ "$status" -eq 64 ] || { ec
   refused status
   refused web user add x
   refused support-bundle
-  refused eula accept
   refused _setup
   refused --run start
   refused
@@ -125,4 +124,28 @@ refused() { ARGS=("$@"); ARGV=("$@"); run validate; [ "$status" -eq 64 ] || { ec
   refused profile; refused profile 5; refused profile 6000
   refused profile 60 --upload; refused profile -1; refused profile 60 --local x
   allowed schedule update '*-*-* 04:00'; allowed schedule update off
+}
+
+@test "first setup: versions, eula, setup finish" {
+  allowed versions; allowed versions --beta
+  allowed eula accept
+  allowed setup finish
+  refused versions --all; refused versions --beta x
+  refused eula; refused eula decline
+  refused setup begin; refused setup code; refused setup; refused setup finish now
+}
+
+@test "world import: only world archives directly inside the upload dir" {
+  for f in world-a1.zip world-x.tar.gz world-x.tgz world-2026.tar.zst; do
+    printf 'x' > "$UPLOAD_DIR/$f"; allowed world import "$UPLOAD_DIR/$f"
+  done
+  printf 'x' > "$UPLOAD_DIR/world-a.part"; refused world import "$UPLOAD_DIR/world-a.part"
+  printf 'x' > "$UPLOAD_DIR/evil.zip"; refused world import "$UPLOAD_DIR/evil.zip"
+  ln -s /etc/shadow "$UPLOAD_DIR/world-link.zip"; refused world import "$UPLOAD_DIR/world-link.zip"
+  mkdir "$UPLOAD_DIR/world-dir.zip"; refused world import "$UPLOAD_DIR/world-dir.zip"
+  refused world import "$UPLOAD_DIR/../world-a1.zip"
+  refused world import /tmp/world-a1.zip
+  refused world import "$UPLOAD_DIR/world-a1.zip" --replace
+  refused world export "$UPLOAD_DIR/world-a1.zip"
+  refused world import
 }

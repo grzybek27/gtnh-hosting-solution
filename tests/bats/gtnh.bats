@@ -371,3 +371,210 @@ EOF
   [ -L "$STATE/players" ]
   [ "$(stat -c %U "$TMP/elsewhere")" = root ]
 }
+
+# ------------------------------------------------------------ first setup --
+setup_env() {
+  SETUP_FLAG="$TMP/etc/setup-pending"; SETUP_CODE_FILE="$TMP/etc/web/setup-code"; SETUP_CODE_TXT="$TMP/setup.txt"
+  WEB_USERS="$TMP/etc/web/users.json"; WEB_USER=nobody-gtnh-test
+  mkdir -p "$TMP/etc/web" "$STATE" "$SERVER_DIR"
+  web_url() { echo "http://10.0.0.5:8080/"; }
+}
+
+@test "setup begin: flag, code file holds sha256 of the normalised code" {
+  setup_env
+  run cmd_setup begin
+  [ "$status" -eq 0 ]
+  [ -e "$SETUP_FLAG" ]
+  code=$(sed -n 2p "$SETUP_CODE_TXT")
+  [[ $code =~ ^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$ ]]
+  want=$(printf '%s' "${code/-/}" | sha256sum | cut -d' ' -f1)
+  [ "$(cat "$SETUP_CODE_FILE")" = "$want" ]
+  [ "$(stat -c %a "$SETUP_CODE_FILE")" = 640 ]
+  [ "$(stat -c %a "$SETUP_CODE_TXT")" = 600 ]
+  [ "$(cmd_setup status)" = pending ]
+}
+
+@test "setup begin: refused on an existing installation" {
+  setup_env
+  state_set version 2.9.3
+  run cmd_setup begin
+  [ "$status" -ne 0 ]; [ ! -e "$SETUP_FLAG" ]
+  rm -f "$STATE/version"; echo '{}' > "$WEB_USERS"
+  run cmd_setup begin
+  [ "$status" -ne 0 ]; [ ! -e "$SETUP_FLAG" ]
+}
+
+@test "setup code: new code only before the admin account exists" {
+  setup_env
+  cmd_setup begin >/dev/null
+  old=$(cat "$SETUP_CODE_FILE")
+  run cmd_setup code
+  [ "$status" -eq 0 ]
+  [ "$(cat "$SETUP_CODE_FILE")" != "$old" ]
+  echo '{}' > "$WEB_USERS"
+  run cmd_setup code
+  [ "$status" -ne 0 ]
+  rm -f "$SETUP_FLAG"
+  run cmd_setup code
+  [ "$status" -ne 0 ]
+}
+
+@test "setup pending blocks every server start" {
+  setup_env
+  : > "$SETUP_FLAG"
+  running() { return 1; }
+  state_set version 2.9.3
+  run server_start
+  [ "$status" -ne 0 ]; [[ $output == *kreator* ]]
+  run cmd__pre_start
+  [ "$status" -ne 0 ]; [[ $output == *kreator* ]]
+  rm -f "$SETUP_FLAG"
+  run setup_guard
+  [ "$status" -eq 0 ]
+}
+
+@test "setup finish: needs version, EULA and an account, then starts" {
+  setup_env
+  cmd_setup begin >/dev/null
+  server_start() { echo STARTED; }
+  web_py() { echo "${WEB_COUNT:-0}"; }
+  run cmd_setup finish; [ "$status" -ne 0 ]
+  state_set version 2.9.3
+  run cmd_setup finish; [ "$status" -ne 0 ]
+  printf 'eula=true\n' > "$SERVER_DIR/eula.txt"
+  run cmd_setup finish; [ "$status" -ne 0 ]; [ -e "$SETUP_FLAG" ]
+  WEB_COUNT=1 run cmd_setup finish
+  [ "$status" -eq 0 ]; [[ $output == *STARTED* ]]
+  [ ! -e "$SETUP_FLAG" ]; [ ! -e "$SETUP_CODE_FILE" ]; [ ! -e "$SETUP_CODE_TXT" ]
+  run cmd_setup finish
+  [ "$status" -eq 0 ]; [[ $output != *STARTED* ]]
+}
+
+# world import: runuser is stubbed (tests do not run as root)
+world_env() {
+  setup_env
+  runuser() { shift 3; "$@"; }
+  running() { return 1; }
+  mkdir -p "$TMP/src/backup/MyWorld/DIM-1"
+  echo lvl > "$TMP/src/backup/MyWorld/level.dat"; echo r > "$TMP/src/backup/MyWorld/DIM-1/r.mca"
+}
+
+@test "world import: the shallowest level.dat becomes the world (tar.gz)" {
+  world_env
+  tar -czf "$TMP/world-a.tar.gz" -C "$TMP/src" backup
+  run world_import "$TMP/world-a.tar.gz"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$SERVER_DIR/World/level.dat")" = lvl ]
+  [ -f "$SERVER_DIR/World/DIM-1/r.mca" ]
+  [ -z "$(ls -A "$SERVER_DIR" | grep '^\.world-import')" ]
+}
+
+@test "world import: level-name from server.properties, zip archive" {
+  world_env
+  command -v unzip >/dev/null || skip "unzip not installed"
+  printf 'level-name=Survival\n' > "$SERVER_DIR/server.properties"
+  ( cd "$TMP/src" && python3 -c 'import sys,zipfile,os
+z=zipfile.ZipFile(sys.argv[1],"w")
+for r,_,fs in os.walk("backup"):
+  for f in fs: z.write(os.path.join(r,f))' "$TMP/world-b.zip" )
+  run world_import "$TMP/world-b.zip"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$SERVER_DIR/Survival/level.dat")" = lvl ]
+}
+
+@test "world import: existing world needs --replace, except during first setup" {
+  world_env
+  tar -czf "$TMP/world-a.tar.gz" -C "$TMP/src" backup
+  mkdir -p "$SERVER_DIR/World"; echo old > "$SERVER_DIR/World/level.dat"
+  run world_import "$TMP/world-a.tar.gz"
+  [ "$status" -ne 0 ]; [ "$(cat "$SERVER_DIR/World/level.dat")" = old ]
+  : > "$SETUP_FLAG"
+  run world_import "$TMP/world-a.tar.gz"
+  [ "$status" -eq 0 ]; [ "$(cat "$SERVER_DIR/World/level.dat")" = lvl ]
+  ls -d "$SERVER_DIR"/World.replaced-* >/dev/null
+}
+
+@test "world import: refuses archives without level.dat and a running server" {
+  world_env
+  mkdir -p "$TMP/junk/x"; echo hi > "$TMP/junk/x/readme.txt"
+  tar -czf "$TMP/world-j.tar.gz" -C "$TMP/junk" x
+  run world_import "$TMP/world-j.tar.gz"
+  [ "$status" -ne 0 ]; [[ $output == *level.dat* ]]
+  [ ! -e "$SERVER_DIR/World" ]
+  [ -z "$(ls -A "$SERVER_DIR" | grep '^\.world-import')" ]
+  tar -czf "$TMP/world-a.tar.gz" -C "$TMP/src" backup
+  running() { return 0; }
+  run world_import "$TMP/world-a.tar.gz"
+  [ "$status" -ne 0 ]
+  run world_import "$TMP/world-a.rar"
+  [ "$status" -ne 0 ]
+}
+
+@test "versions: patches of the last 3 minors until the first gap, betas on request" {
+  setup_env
+  curl() { echo '<a href="GT_New_Horizons_2.9.3_Server_Java_17-26.zip">'; }
+  pack_probe() {
+    case $1 in 2.9.[0-3]|2.8.[0-2]|2.7.[1-4]|2.10.0-RC-[12]|2.10.0-beta-1) echo "x/$1"; return 0 ;; esac
+    return 1
+  }
+  run cmd_versions
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | head -n1)" = 2.9.3 ]
+  [ "$(echo "$output" | wc -l)" = 11 ]
+  [[ $output != *RC* ]]
+  [[ $output == *2.7.1* && $output != *2.7.0* ]]
+  rm -f "$STATE"/versions*.cache
+  run cmd_versions --beta
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | head -n1)" = 2.10.0-RC-2 ]
+  [[ $output == *2.10.0-beta-1* ]]
+}
+
+@test "versions: no network is an error" {
+  setup_env
+  curl() { return 6; }
+  run cmd_versions
+  [ "$status" -ne 0 ]
+}
+
+@test "versions: runs under set -e as the real script does (no silent exit)" {
+  run env GTNH_CONF="$GTNH_CONF" bash -c '
+    source "$1"; set -Eeuo pipefail
+    curl() { echo "GT_New_Horizons_2.9.3_Server_Java_17-26.zip"; }
+    pack_probe() { [[ $1 == 2.9.[0-3] ]]; }
+    cmd_versions; echo END' _ "$BATS_TEST_DIRNAME/../../src/gtnh"
+  [ "$status" -eq 0 ]
+  [[ $output == *2.9.3*END* ]]
+}
+
+@test "world import: Windows zip (backslashes, no permission bits) works" {
+  world_env
+  python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1],"w")
+for n,d in (("MyWorld\\level.dat","lvl"),("MyWorld\\region\\r.0.0.mca","r")):
+  i=zipfile.ZipInfo(n); i.external_attr=0o040444<<16 if n.endswith("\\") else 0; z.writestr(i,d)
+i=zipfile.ZipInfo("MyWorld\\data\\"); i.external_attr=0o040444<<16; z.writestr(i,"")' "$TMP/world-w.zip"
+  run world_import "$TMP/world-w.zip"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$SERVER_DIR/World/level.dat")" = lvl ]
+  [ -f "$SERVER_DIR/World/region/r.0.0.mca" ]
+}
+
+@test "world import: unsafe zips are refused and leave nothing behind" {
+  world_env
+  for n in "../evil.dat" "/abs.dat" "C:\\x\\level.dat" "World\\..\\..\\up.dat"; do
+    python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("World/level.dat","lvl"); z.writestr(sys.argv[2],"x")' "$TMP/world-u.zip" "$n"
+    run world_import "$TMP/world-u.zip"
+    [ "$status" -ne 0 ]
+    [[ $output == *"Nie można rozpakować"* ]]
+    [ ! -e "$SERVER_DIR/World" ]; [ ! -e "$TMP/home/evil.dat" ]; [ ! -e "$SERVER_DIR/../up.dat" ]
+    [ -z "$(ls -A "$SERVER_DIR" | grep '^\.world-import')" ]
+  done
+  python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("World/level.dat","lvl")
+i=zipfile.ZipInfo("World/link"); i.external_attr=0o120777<<16; z.writestr(i,"/etc")' "$TMP/world-l.zip"
+  run world_import "$TMP/world-l.zip"
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$SERVER_DIR" | grep '^\.world-import')" ]
+}

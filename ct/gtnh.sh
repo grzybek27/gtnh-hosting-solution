@@ -68,10 +68,8 @@ pct set "$CTID" --startup "down=300" >/dev/null 2>&1 || true
 
 msg_ok "Completed successfully!\n"
 echo -e "${CREATING}${GN}${APP} setup has been successfully initialized!${CL}"
-echo -e "${INFO}${YW}Connect your Minecraft client (GTNH modpack) to:${CL}"
-echo -e "${GATEWAY}${BGN}${IP}:${GTNH_SERVER_PORT:-25565}${CL}"
-echo -e "${INFO}${YW}The first server start takes 2–5 minutes (watch it with:${CL} ${BGN}gtnh logs -f${YW})${CL}"
-echo -e "${INFO}${YW}Web dashboard — login and initial password are in the container: ${BGN}cat ~/gtnh-web.creds${CL}"
+echo -e "${INFO}${YW}Finish the setup in the web panel (GTNH version, world, players):${CL}"
 echo -e "${GATEWAY}${BGN}http://${IP}:8080${CL}"
+SETUP_CODE=$(pct exec "$CTID" -- sed -n 2p /root/gtnh-setup.txt 2>/dev/null || true)
+echo -e "${INFO}${YW}Setup code:${CL} ${BGN}${SETUP_CODE:-run inside the container: gtnh setup code}${CL}"
 echo -e "${INFO}${YW}Manage the server inside the container with:${CL} ${BGN}gtnh${CL}"
-echo -e "${INFO}${YW}The whitelist is on by default:${CL} ${BGN}gtnh cmd whitelist add <nick>${CL}"

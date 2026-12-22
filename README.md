@@ -4,6 +4,8 @@
 
 An installer in the style of [Proxmox VE Helper Scripts](https://community-scripts.github.io/ProxmoxVE/), plus a `gtnh` tool for managing the server: one-command updates, mods and configs that survive updates, backups, and a tuned JVM.
 
+**[▶ Try the live demo of the web panel](https://grzybek27.github.io/gtnh-hosting-solution/demo/)**: it runs in your browser with fake data, nothing to install.
+
 ## Installation
 
 On the Proxmox host, as root:
@@ -14,10 +16,24 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/gtnh-hosting-s
 
 The scripts are built on the [community-scripts](https://github.com/community-scripts/ProxmoxVE) engine (`build.func` from `community-scripts/core`), so they look and behave like any other helper script: the *Default / Advanced / User Defaults* menu, storage, network and container ID selection, saved defaults, and unattended mode.
 
-The script creates an unprivileged Debian 13 container, downloads the latest stable GTNH server pack (Java 17+ variant), installs Eclipse Temurin (the newest LTS the pack supports; for 2.9.x that is Java 25), sets up the systemd services, and asks you to accept the Minecraft EULA. Once you accept, it starts the server.
+The script creates an unprivileged Debian 13 container with the `gtnh` manager, the systemd services and the web panel. At the end it prints the panel address and a one-time **setup code**.
+
+Open the panel and enter the code to start the **first-setup wizard**. It cannot be skipped, and the server does not start until it is finished. The wizard steps through:
+
+- your admin account;
+- the Minecraft EULA;
+- the GTNH version (stable, or betas on request);
+- RAM;
+- server name, MOTD, player limit, game mode and port;
+- the world: seed and world type, or an import of an existing world, of any size;
+- whitelist and operators;
+- the public address;
+- backups, automatic updates and RCON.
+
+Then it downloads the pack, installs Eclipse Temurin (the newest LTS the pack supports; for 2.9.x that is Java 25) and starts the server. Lost the code? `gtnh setup code` inside the container prints a new one.
 
 - **Defaults:** 4 cores, 12 GB RAM, 40 GB disk, DHCP, tags `gaming;minecraft`.
-- **No prompts** (e.g. from automation): `mode=default var_ctid=130 var_container_storage=STORAGE var_ram=16384 GTNH_ACCEPT_EULA=yes bash ct/gtnh.sh`. Without a terminal and without `GTNH_ACCEPT_EULA=yes` the EULA counts as declined and the server is not started.
+- **No prompts** (e.g. from automation): `mode=default var_ctid=130 var_container_storage=STORAGE var_ram=16384 bash ct/gtnh.sh`. The server is then set up in the panel wizard.
 - **Updating:** inside the container, the `update` command (community-scripts standard) runs `gtnh self-update`, `gtnh update` and `gtnh java update`.
 
 After installation: `pct enter <CTID>`, then `gtnh`, which opens the menu.
@@ -81,7 +97,7 @@ The world and player data are never overwritten.
 
 ## Web panel
 
-The installer enables a panel at `http://<container-ip>:8080`. The initial login credentials (account `admin`) are in `/root/gtnh-web.creds`. The panel is available in Polish and English (switch in the sidebar). It includes:
+The installer enables a panel at `http://<container-ip>:8080`. On a new installation it opens with the first-setup wizard, where you create the admin account with the setup code from the installer (`gtnh setup code` prints a new one). The panel is available in Polish and English (switch in the sidebar). It includes:
 
 - **overview:** server status, TPS and tick time (also per dimension), players, Java CPU and memory, charts for the last hour,
 - **console:** live log with a filter, and sending commands (responses come over RCON, which the panel enables with one click),
@@ -255,7 +271,7 @@ Keys are recognized in Forge format (`I:name=`, `B:"name with spaces"=`) and as 
 gtnh backup                   # back up now (save-off → save-all → tar.zst → save-on)
 gtnh backup list
 gtnh backup restore latest    # or a file name; the current state goes to server.pre-restore-*
-gtnh schedule backup '*-*-* 05:00'    # daily at 5:00, keeps the last 14 (off by default; installer: GTNH_BACKUP_TIMER=yes)
+gtnh schedule backup '*-*-* 05:00'    # daily at 5:00, keeps the last 14 (off by default; the setup wizard can turn it on)
 gtnh schedule restart '*-*-* 04:30'   # optional daily restart with a warning
 gtnh schedule update '*-*-* 04:00'    # optional automatic GTNH update on a schedule, with rollback (see Updates)
 ```

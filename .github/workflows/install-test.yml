@@ -115,7 +115,7 @@ jobs:
         run: |
           # exactly how misc/gtnh-standalone.sh runs it inside the container
           docker exec "$CT" env LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-            GTNH_LOCAL_SRC=/root/gtnh-src GTNH_ACCEPT_EULA=yes GTNH_START=no \
+            GTNH_LOCAL_SRC=/root/gtnh-src \
             bash -c 'FUNCTIONS_FILE_PATH="$(cat /root/gtnh-install-shim.func)" bash /root/gtnh-install.sh'
 
       - name: Check the installation
@@ -139,8 +139,16 @@ jobs:
           done
           got=$(gtnh version)
           check "gtnh version is $WANT_VERSION (got: $got)" test "$got" = "$WANT_VERSION"
-          check "state/version is set ($(cat $H/state/version 2>/dev/null))" test -s "$H/state/version"
-          check "eula.txt accepts the EULA" grep -qx 'eula=true' "$H/server/eula.txt"
+          # first setup: no server, no account, a one-time code for the panel wizard
+          check "no GTNH version is installed yet" test ! -e "$H/state/version"
+          check "first setup is pending" test "$(gtnh setup status)" = pending
+          owner_mode /etc/gtnh/setup-pending "root:root 644"
+          owner_mode /etc/gtnh/web/setup-code "gtnh-web:gtnh 640"
+          owner_mode /root/gtnh-setup.txt "root:root 600"
+          check "setup code has the XXXX-XXXX form" grep -qxE '[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}' /root/gtnh-setup.txt
+          check "no panel account before the wizard" test ! -e /etc/gtnh/web/users.json
+          check "no random admin password file" test ! -e /root/gtnh-web.creds
+          check "gtnh start is refused during first setup" bash -c '! gtnh start'
           check "gtnh.service is not running" bash -c '! systemctl is-active --quiet gtnh.service'
 
           check "gtnh-web.service is active" systemctl is-active --quiet gtnh-web.service
@@ -150,7 +158,6 @@ jobs:
             [ "$code" = 200 ] && break; sleep 1
           done
           check "GET http://127.0.0.1:8080/ returns 200 (got: $code)" test "$code" = 200
-          check "/root/gtnh-web.creds exists" test -s /root/gtnh-web.creds
 
           check "user gtnh-web exists" id gtnh-web
           check "/etc/sudoers.d/gtnh-web is valid" visudo -cf /etc/sudoers.d/gtnh-web
@@ -161,6 +168,18 @@ jobs:
           check "gtnh doctor exits 0" gtnh doctor
           check "GTNH_LANG=pl gtnh help is Polish" bash -c 'GTNH_LANG=pl gtnh help | grep -q "menedżer serwera"'
           check "GTNH_LANG=en gtnh help is English" bash -c 'GTNH_LANG=en gtnh help | grep -q "server manager"'
+
+          # what the wizard does through gtnh-priv, from the CLI
+          check "gtnh update installs without starting (setup pending)" gtnh update -y
+          check "state/version is set ($(cat $H/state/version 2>/dev/null))" test -s "$H/state/version"
+          check "gtnh.service still not running after update" bash -c '! systemctl is-active --quiet gtnh.service'
+          check "setup finish is refused without EULA and account" bash -c '! gtnh setup finish'
+          check "EULA accepted via gtnh-priv" sudo -u gtnh-web sudo -n "$H/bin/gtnh-priv" eula accept
+          check "admin account created" bash -c 'printf "demo-pass-123\n" | gtnh web user add admin --role admin --password-stdin'
+          check "setup finish via gtnh-priv" sudo -u gtnh-web sudo -n "$H/bin/gtnh-priv" setup finish
+          check "first setup is done" test "$(gtnh setup status)" = done
+          check "setup files are removed" bash -c '! ls /etc/gtnh/setup-pending /etc/gtnh/web/setup-code /root/gtnh-setup.txt 2>/dev/null'
+          systemctl stop gtnh.service 2>/dev/null || true
 
           for d in server overlay; do
             check "$H/$d is group gtnh" test "$(stat -c %G "$H/$d")" = gtnh

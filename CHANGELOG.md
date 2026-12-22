@@ -4,7 +4,11 @@ All notable changes to this project are listed here. Versions follow [semantic v
 
 ## [Unreleased]
 
+### Changed
+- The installer no longer downloads the server or asks about the EULA, and `GTNH_ACCEPT_EULA`, `GTNH_START`, `GTNH_VERSION`, `GTNH_SERVER_PORT` and `GTNH_BACKUP_TIMER` are gone: all of that is in the first-setup wizard. Existing installations are not affected.
+
 ### Added
+- First-setup wizard: a new installation sets up only the manager and the web panel and prints a one-time setup code. The wizard in the panel (it cannot be skipped) creates the admin account and installs the chosen GTNH version. It also sets up the world: seed, world type, or an imported world of any size. The server does not start until the wizard finishes. New commands: `gtnh setup status|code|finish`, `gtnh versions [--beta]` and `gtnh world import FILE [--replace]`. The archive is unpacked as the server user, never as root.
 - GTNH beta channel: `gtnh update beta`, or `PACK_CHANNEL=beta` to follow betas and release candidates of the next version; explicit pre-release versions are found under `ServerPacks/betas/`.
 - Automatic GTNH update on a schedule (`gtnh schedule update`), opt-in: same version line only, rolls back to the pre-update backup if the new version does not start.
 - Panel: release channel setting (Updates page); client packs for betas and RCs.

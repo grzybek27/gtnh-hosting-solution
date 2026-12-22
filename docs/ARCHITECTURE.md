@@ -52,7 +52,8 @@ This document describes how gtnh lays out a server, builds it from the GTNH pack
 ├── gtnh.conf                  settings (shell syntax; gtnh set KEY value)
 └── web/users.json             panel accounts, PBKDF2-SHA256 hashes (0700, owner gtnh-web)
 
-/root/gtnh-web.creds           initial panel login
+/root/gtnh-setup.txt            first-setup panel address and one-time code (removed when the wizard finishes)
+/etc/gtnh/setup-pending        present until the first-setup wizard finishes; the server will not start while it exists
 /etc/sudoers.d/gtnh-web        gtnh-web ALL=(root) NOPASSWD: /opt/gtnh/bin/gtnh-priv *
 /usr/local/bin/gtnh            symlink to /opt/gtnh/bin/gtnh
 ```

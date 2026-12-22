@@ -44,52 +44,28 @@ $STD env INIT_REPO_RAW="$GTNH_UPDATE_URL" bash /tmp/gtnh _setup
 rm -f /tmp/gtnh
 msg_ok "Installed gtnh manager $(/opt/gtnh/bin/gtnh version)"
 
-# Web dashboard (Python stdlib only: src/gtnh-web + .html; runs as gtnh-web, root actions via src/gtnh-priv) — optional, never fatal
+# Web dashboard (Python stdlib only: src/gtnh-web + .html; runs as gtnh-web, root actions via src/gtnh-priv).
+# The first-setup wizard in the panel installs the chosen GTNH version, so the panel is required.
 msg_info "Installing web dashboard"
-if $STD /opt/gtnh/bin/gtnh _web-fetch "$GTNH_REPO_RAW" && $STD /opt/gtnh/bin/gtnh _web-setup && $STD /opt/gtnh/bin/gtnh web enable; then
-  msg_ok "Installed web dashboard on port 8080 (login: /root/gtnh-web.creds)"
-else
-  msg_warn "Web dashboard skipped (download or validation failed) — retry later: gtnh self-update && gtnh web enable"
+if ! { $STD /opt/gtnh/bin/gtnh _web-fetch "$GTNH_REPO_RAW" && $STD /opt/gtnh/bin/gtnh _web-setup; }; then
+  msg_error "Could not install the web dashboard (download or validation failed)"
+  exit 1
 fi
-
-msg_info "Installing GT New Horizons server + Java (Patience)"
-# Unattended options (all optional): GTNH_VERSION, GTNH_SERVER_PORT,
-# GTNH_ACCEPT_EULA=yes|no, GTNH_START=yes|no, GTNH_BACKUP_TIMER=yes|no
-$STD /opt/gtnh/bin/gtnh update ${GTNH_VERSION:+"$GTNH_VERSION"} --yes --no-start
-msg_ok "Installed GT New Horizons $(cat /opt/gtnh/state/version)"
-if [[ ${GTNH_SERVER_PORT:-} =~ ^[0-9]+$ ]]; then
-  $STD /opt/gtnh/bin/gtnh prop set server-port "$GTNH_SERVER_PORT"
-  msg_ok "Server port ${GTNH_SERVER_PORT}"
-fi
-if [[ ${GTNH_BACKUP_TIMER:-no} == yes ]]; then
-  $STD /opt/gtnh/bin/gtnh schedule backup daily
-  msg_ok "Enabled daily full backups (gtnh-backup.timer)"
-fi
+# First setup: no admin account and no server yet; a one-time code opens the wizard.
+$STD /opt/gtnh/bin/gtnh setup begin
+$STD /opt/gtnh/bin/gtnh web enable
+msg_ok "Installed web dashboard on port 8080"
 
 mkdir -p /etc/systemd/journald.conf.d
 printf '[Journal]\nSystemMaxUse=500M\n' >/etc/systemd/journald.conf.d/gtnh.conf
 $STD systemctl restart systemd-journald
 
-case ${GTNH_ACCEPT_EULA:-} in
-  yes) prompt=y ;;
-  no) prompt=n ;;
-  *)
-    echo -e "${TAB3}Minecraft EULA: https://aka.ms/MinecraftEULA"
-    [[ -t 0 ]] || msg_warn "No terminal to ask about the EULA: for an unattended install set GTNH_ACCEPT_EULA=yes"
-    read -r -p "${TAB3}Do you accept the Minecraft EULA? <y/N> " prompt || prompt="n" ;;
-esac
-if [[ "${prompt,,}" =~ ^(y|yes)$ ]]; then
-  /opt/gtnh/bin/gtnh eula accept >/dev/null
-  if [[ ${GTNH_START:-yes} == yes ]]; then
-    msg_info "Starting GTNH server (first start generates the world)"
-    systemctl start --no-block gtnh
-    msg_ok "Started GTNH server"
-  else
-    msg_ok "EULA accepted — server not started (gtnh start)"
-  fi
-else
-  msg_warn "EULA not accepted — server not started. Accept later with: gtnh eula accept && gtnh start"
-fi
+# The server itself (GTNH version, Java, EULA, world, first start) is set up by
+# the first-setup wizard in the web panel.
+GTNH_SETUP_URL=$(sed -n 1p /root/gtnh-setup.txt)
+GTNH_SETUP_CODE=$(sed -n 2p /root/gtnh-setup.txt)
+echo -e "${TAB3}First setup: open ${GTNH_SETUP_URL} and enter the setup code ${GTNH_SETUP_CODE}"
+echo -e "${TAB3}(lost it? run: gtnh setup code)"
 
 motd_ssh
 customize

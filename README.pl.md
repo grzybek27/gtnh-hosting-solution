@@ -4,6 +4,8 @@
 
 Instalator w stylu [Proxmox VE Helper Scripts](https://community-scripts.github.io/ProxmoxVE/) plus narzędzie `gtnh` do zarządzania serwerem: aktualizacje jednym poleceniem, mody i configi, które przetrwają aktualizacje, backupy oraz strojona JVM.
 
+**[▶ Wypróbuj demo panelu WWW](https://grzybek27.github.io/gtnh-hosting-solution/demo/)**: działa w przeglądarce na udawanych danych (po angielsku), nic nie trzeba instalować.
+
 ## Instalacja
 
 Na hoście Proxmox, jako root:
@@ -14,10 +16,24 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/gtnh-hosting-s
 
 Skrypty są zbudowane na silniku [community-scripts](https://github.com/community-scripts/ProxmoxVE) (`build.func` z `community-scripts/core`), więc wyglądają i działają jak każdy helper script: menu *Default / Advanced / User Defaults*, wybór storage, sieci, ID kontenera, zapisywanie domyślnych ustawień i tryb nienadzorowany.
 
-Skrypt tworzy nieuprzywilejowany kontener Debian 13, pobiera najnowszą stabilną paczkę serwerową GTNH (wariant Java 17+), instaluje Eclipse Temurin (najnowsze LTS wspierane przez paczkę, dla 2.9.x jest to Java 25), konfiguruje usługi systemd i pyta o akceptację Minecraft EULA. Po akceptacji uruchamia serwer.
+Skrypt tworzy nieuprzywilejowany kontener Debian 13 z menedżerem `gtnh`, usługami systemd i panelem WWW. Na końcu wypisuje adres panelu i jednorazowy **kod konfiguracji**.
+
+Otwórz panel i wpisz kod, a uruchomi się **kreator pierwszej konfiguracji**. Nie da się go pominąć i serwer nie wystartuje, dopóki nie zostanie ukończony. Kreator przeprowadza przez:
+
+- konto admina;
+- EULA Minecrafta;
+- wersję GTNH (stabilne albo, na życzenie, bety);
+- RAM;
+- nazwę serwera, MOTD, limit graczy, tryb gry i port;
+- świat: seed i typ świata albo import istniejącego świata dowolnej wielkości;
+- whitelistę i operatorów;
+- adres publiczny;
+- backupy, automatyczne aktualizacje i RCON.
+
+Potem pobiera paczkę, instaluje Eclipse Temurin (najnowsze LTS wspierane przez paczkę, dla 2.9.x jest to Java 25) i uruchamia serwer. Zgubiony kod? `gtnh setup code` w kontenerze wypisuje nowy.
 
 - **Domyślne ustawienia:** 4 rdzenie, 12 GB RAM, 40 GB dysku, DHCP, tagi `gaming;minecraft`.
-- **Bez pytań** (np. z automatyzacji): `mode=default var_ctid=130 var_container_storage=STORAGE var_ram=16384 GTNH_ACCEPT_EULA=yes bash ct/gtnh.sh`. Bez terminala i bez `GTNH_ACCEPT_EULA=yes` EULA liczy się jako odrzucona i serwer nie startuje.
+- **Bez pytań** (np. z automatyzacji): `mode=default var_ctid=130 var_container_storage=STORAGE var_ram=16384 bash ct/gtnh.sh`. Serwer konfiguruje się potem w kreatorze w panelu.
 - **Aktualizacja:** wewnątrz kontenera polecenie `update` (standard community-scripts) wywołuje `gtnh self-update`, `gtnh update` i `gtnh java update`.
 
 Po instalacji: `pct enter <CTID>`, a potem `gtnh`, które otwiera menu.
@@ -83,7 +99,7 @@ Więcej w [docs/img](docs/img): konfiguracja, pliki, system, użytkownicy i stro
 
 ## Panel WWW
 
-Instalator włącza panel pod adresem `http://<ip-kontenera>:8080`. Pierwsze dane logowania (konto `admin`) są w `/root/gtnh-web.creds`. Panel jest po polsku i po angielsku (przełącznik w panelu bocznym). Zawiera:
+Instalator włącza panel pod adresem `http://<ip-kontenera>:8080`. Na nowej instalacji panel otwiera się kreatorem pierwszej konfiguracji: tam zakładasz konto admina kodem z instalatora (`gtnh setup code` wypisuje nowy). Panel jest po polsku i po angielsku (przełącznik w panelu bocznym). Zawiera:
 
 - **przegląd:** stan serwera, TPS i czas ticku (także dla każdego wymiaru), gracze, CPU i pamięć Javy, wykresy z ostatniej godziny,
 - **konsolę:** log na żywo z filtrem i wysyłanie komend (odpowiedzi przez RCON, który panel włącza jednym kliknięciem),
@@ -257,7 +273,7 @@ Klucze rozpoznawane są w formacie Forge (`I:nazwa=`, `B:"nazwa z spacjami"=`) o
 gtnh backup                   # backup teraz (save-off → save-all → tar.zst → save-on)
 gtnh backup list
 gtnh backup restore latest    # albo nazwa pliku; obecny stan trafia do server.pre-restore-*
-gtnh schedule backup '*-*-* 05:00'    # codziennie o 5:00, trzyma 14 ostatnich (domyślnie wyłączone; instalator: GTNH_BACKUP_TIMER=yes)
+gtnh schedule backup '*-*-* 05:00'    # codziennie o 5:00, trzyma 14 ostatnich (domyślnie wyłączone; można włączyć w kreatorze)
 gtnh schedule restart '*-*-* 04:30'   # opcjonalny codzienny restart z ostrzeżeniem
 gtnh schedule update '*-*-* 04:00'    # opcjonalna automatyczna aktualizacja GTNH wg harmonogramu, z wycofaniem (zob. Aktualizacje)
 ```

@@ -115,7 +115,8 @@ Heap and JVM changes take effect after `gtnh restart`.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Lost the initial password | It is stored once in `/root/gtnh-web.creds`. | `cat /root/gtnh-web.creds`, or set a new one: `gtnh web user passwd admin`. |
+| Lost the setup code (new install) | The code opens the first-setup wizard once. | `gtnh setup code` prints a new one, until the admin account exists. |
+| Lost the admin password | Panel accounts live in `/etc/gtnh/web/users.json`. | `gtnh web user passwd <login>`. Older installs also have `/root/gtnh-web.creds`. |
 | Forgot a password | — | `gtnh web user passwd <login>` prints a new random password. Use `--password-stdin` to set your own. |
 | `too many attempts — try again in N s` | Lockout after 5 failed logins for one account or 10 from one IP. Each further failure doubles the wait, up to 15 minutes. | Wait, or `systemctl restart gtnh-web` (the counters are kept in memory). A successful login also clears them. |
 | Wrong username or password, but the password is right | The account is disabled. | `gtnh web users` to check, `gtnh web user enable <login>`. |

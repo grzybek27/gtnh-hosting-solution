@@ -10,8 +10,8 @@
 #  Same var_* overrides as community-scripts: var_ctid var_hostname var_cpu
 #  var_ram var_disk var_container_storage var_template_storage var_brg var_net
 #  var_gateway var_vlan var_unprivileged var_tags.  mode=default skips the prompt.
-#  Unattended install: GTNH_VERSION (default latest), GTNH_SERVER_PORT,
-#  GTNH_ACCEPT_EULA=yes|no, GTNH_START=yes|no, GTNH_BACKUP_TIMER=yes|no.
+#  The server itself (GTNH version, EULA, world) is set up by the first-setup
+#  wizard in the web panel; the installer prints its address and one-time code.
 # =============================================================================
 set -Eeuo pipefail
 COMMUNITY_SCRIPTS_URL="${COMMUNITY_SCRIPTS_URL:-https://raw.githubusercontent.com/grzybek27/gtnh-hosting-solution/main}"
@@ -120,8 +120,7 @@ rm -rf "$tmp"
 
 # The install script does `source /dev/stdin <<<"$FUNCTIONS_FILE_PATH"`.
 pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 COMMUNITY_SCRIPTS_URL="$COMMUNITY_SCRIPTS_URL" GTNH_REPO_MAIN="$GTNH_REPO_MAIN" \
-  GTNH_LOCAL_SRC=/root/gtnh-src GTNH_VERSION="${GTNH_VERSION:-}" GTNH_SERVER_PORT="${GTNH_SERVER_PORT:-}" \
-  GTNH_ACCEPT_EULA="${GTNH_ACCEPT_EULA:-}" GTNH_START="${GTNH_START:-}" GTNH_BACKUP_TIMER="${GTNH_BACKUP_TIMER:-}" \
+  GTNH_LOCAL_SRC=/root/gtnh-src \
   bash -c 'FUNCTIONS_FILE_PATH="$(cat /root/gtnh-install-shim.func)" bash /root/gtnh-install.sh'
 pct exec "$CTID" -- rm -rf /root/gtnh-install.sh /root/gtnh-install-shim.func /root/gtnh-src
 CTID_CREATED=""
@@ -130,17 +129,8 @@ IP=$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')
 echo
 msg_ok "GTNH installed in container $CTID"
 G=/opt/gtnh/bin/gtnh   # pct exec has no /usr/local/bin in PATH
-case $(pct exec "$CTID" -- systemctl is-active gtnh 2>/dev/null || true) in
-  active|activating)
-    echo "   The server is starting now; the first start takes 2–5 minutes (watch: pct exec $CTID -- $G logs -f)." ;;
-  *)
-    if pct exec "$CTID" -- grep -qs '^eula=true' /opt/gtnh/server/eula.txt; then
-      echo "   The server is not started. Start it with: pct exec $CTID -- $G start"
-    else
-      echo "   ${YW}The Minecraft EULA is not accepted, so the server is not started.${CL}"
-      echo "   Accept it and start: pct exec $CTID -- $G eula accept && pct exec $CTID -- $G start"
-    fi ;;
-esac
-echo "   Game:      ${IP:-<ip>}:${GTNH_SERVER_PORT:-25565}"
-echo "   Panel:     http://${IP:-<ip>}:8080   (login: pct exec $CTID -- cat /root/gtnh-web.creds)"
-echo "   Manage:    pct enter $CTID   →   gtnh"
+CODE=$(pct exec "$CTID" -- sed -n 2p /root/gtnh-setup.txt 2>/dev/null || true)
+echo "   Finish the setup in the web panel (GTNH version, world, players):"
+echo "   Panel:      http://${IP:-<ip>}:8080"
+echo "   Setup code: ${CODE:-pct exec $CTID -- $G setup code}"
+echo "   Manage:     pct enter $CTID   →   gtnh"

@@ -17,6 +17,7 @@
 # =============================================================================
 import collections
 import fnmatch
+import gzip
 import base64
 import hashlib
 import hmac
@@ -152,6 +153,46 @@ def ui_lang():
 
 # Komunikaty panelu po angielsku (nagłówek X-GTNH-Lang: en). Teksty z gtnh przychodzą już w języku panelu.
 MSG_EN = {
+    # kreator pierwszej konfiguracji
+    "MOTD: najwyżej 120 znaków, jedna linia": "MOTD: at most 120 characters, one line",
+    "konto administratora już istnieje — zaloguj się": "the administrator account already exists — sign in",
+    "najpierw dokończ kreator pierwszej konfiguracji": "finish the first-run setup first",
+    "najpierw wyślij świat do końca": "finish uploading the world first",
+    "nie ma takiej wysyłki": "no such upload",
+    "nie udało się pobrać listy wersji": "could not fetch the version list",
+    "nieprawidłowa pamięć (np. 8G)": "invalid memory (e.g. 8G)",
+    "nieprawidłowe ustawienia generatora": "invalid generator settings",
+    "nieprawidłowy adres IP proxy": "invalid proxy IP address",
+    "nieprawidłowy kod z instalatora": "invalid code from the installer",
+    "nieprawidłowy plik": "invalid file",
+    "nieznany typ świata": "unknown world type",
+    "pierwsza konfiguracja jest już zakończona": "first-run setup is already finished",
+    "plik nie jest jeszcze kompletny": "the file is not complete yet",
+    "podaj adres IP proxy": "enter the proxy IP address",
+    "port serwera jest zajęty przez panel": "the server port is used by the panel",
+    "port serwera koliduje z RCON (25575)": "the server port collides with RCON (25575)",
+    "pusty plik": "empty file",
+    "seed: najwyżej 64 znaki": "seed: at most 64 characters",
+    "trzeba zaakceptować EULA Minecrafta": "you must accept the Minecraft EULA",
+    "wybierz wersję GTNH": "choose a GTNH version",
+    "za mało miejsca na dysku": "not enough disk space",
+    "świat: plik .zip, .tar.gz albo .tar.zst": "world: a .zip, .tar.gz or .tar.zst file",
+    "zły fragment — wznów od miejsca, które już dotarło": "wrong chunk — resume from what has already arrived",
+    "Instalacja i pierwsze uruchomienie": "Installation and first start",
+    "› EULA": "› EULA",
+    "instalacja": "installation",
+    "import świata": "world import",
+    "nieprawidłowy rozmiar": "invalid size",
+    "trwa instalacja — poczekaj na jej koniec": "installation in progress — wait for it to finish",
+    "ten fragment jest już wysyłany": "this part is already being uploaded",
+    "plik kont (users.json) jest uszkodzony — napraw go albo usuń": "the accounts file (users.json) is damaged — fix or remove it",
+    "› Ustawienia panelu i Javy": "› Panel and Java settings",
+    "› server.properties": "› server.properties",
+    "✔ server.properties zapisany": "✔ server.properties saved",
+    "› Import świata": "› Importing the world",
+    "✔ adres publiczny zapisany": "✔ public address saved",
+    "› Pierwsze uruchomienie serwera": "› First server start",
+    "✔ Gotowe. Serwer startuje; gracze z kreatora trafią na whitelistę, gdy będzie gotowy.": "✔ Done. The server is starting; players from the wizard go on the whitelist once it is ready.",
     'Nie udało się zatrzymać serwera.': 'Could not stop the server.',
     'Serwer musi działać, żeby ServerUtilities zrobił backup.': 'The server must be running for ServerUtilities to make a backup.',
     'W archiwum nie ma level.dat — to nie wygląda na backup świata.': 'The archive has no level.dat — this does not look like a world backup.',
@@ -241,6 +282,16 @@ MSG_EN = {
     'brak kont — utwórz je: gtnh web user add <login>': 'no accounts — create one: gtnh web user add <login>',
 }
 MSG_EN_RE = [
+    # kreator pierwszej konfiguracji
+    (re.compile(r"^(\S+): wartość (\d+)–(\d+)$"), r"\1: value \2–\3"),
+    (re.compile(r"^za mało miejsca: potrzeba ok\. (\S+) GB, wolne (\S+) GB$"), r"not enough space: about \1 GB needed, \2 GB free"),
+    (re.compile(r"^nieprawidłowy harmonogram: (\S+)$"), r"invalid schedule: \1"),
+    (re.compile(r"^(\S+): nieprawidłowa lista$"), r"\1: invalid list"),
+    (re.compile(r"^nieprawidłowy nick: (.*)$"), r"invalid nickname: \1"),
+    (re.compile(r"^› Instalacja GTNH (\S+)$"), r"› Installing GTNH \1"),
+    (re.compile(r"^✔ GTNH (\S+) już zainstalowany$"), r"✔ GTNH \1 already installed"),
+    (re.compile(r"^› Harmonogram: (\S+)$"), r"› Schedule: \1"),
+    (re.compile(r"^(.*): nie udało się \(kod (-?\d+)\)$"), lambda m: f"{tr_msg(m[1])}: failed (code {m[2]})"),
     # logi budowy paczki klienta i operacji ServerUtilities (Job.log), cele w audycie
     (re.compile(r"^› Pobieram (.*)$", re.S), r"› Downloading \1"),
     (re.compile(r"^› Klient GTNH z cache: (.*)$", re.S), r"› GTNH client from cache: \1"),
@@ -279,6 +330,8 @@ def tr_msg(msg):
     """Polski komunikat panelu → angielski, gdy UI jest po angielsku. Nieznane zostają bez zmian."""
     if ui_lang() != "en" or not isinstance(msg, str):
         return msg
+    if msg in MSG_EN:
+        return MSG_EN[msg]
     out = []
     for part in msg.split("; "):
         if part in MSG_EN:
@@ -853,22 +906,7 @@ class MetricsHistory:
 
 def metrics_history_path():
     """state/metrics (katalog panelu, zakłada go gtnh), a do tego czasu /etc/gtnh/web/metrics."""
-    env = os.environ.get("GTNH_WEB_METRICS")
-    if env:
-        return env
-    main = os.path.join(CONF["STATE"], "metrics")
-    fb = os.path.join(os.path.dirname(USERS_FILE), "metrics")
-    if os.path.isdir(main) and os.access(main, os.W_OK):
-        old = os.path.join(fb, "history.json")
-        new = os.path.join(main, "history.json")
-        if os.path.exists(old) and not os.path.exists(new):
-            try:
-                shutil.move(old, new)      # przeniesienie po tym, jak gtnh założy state/metrics
-            except OSError:
-                pass
-        return new
-    return os.path.join(fb, "history.json")
-
+    return panel_state_path("metrics", "history.json", "GTNH_WEB_METRICS")
 
 class Metrics:
     """Co 5 s: stan, CPU, RAM, gracze; co 15 s: TPS przez RCON. Godzina surowych pomiarów w pamięci,
@@ -1034,6 +1072,361 @@ def players_data():
             "whitelist_on": server_props().get("white-list", "false") == "true",
             "whitelist": sorted((x.get("name", "?") for x in json_list("whitelist.json")), key=str.lower),
             "ops": sorted(({"name": x.get("name", "?")} for x in json_list("ops.json")), key=lambda x: x["name"].lower())}
+
+
+# ------------------------------------------------------------ player stats ---
+# Sesje graczy z logów serwera: logs/latest.log (bieżące uruchomienie) i logs/RRRR-MM-DD-N.log.gz
+# (poprzednie uruchomienia, log4j pakuje je przy starcie). Zapisujemy tylko nick, UUID i czasy sesji:
+# linii z IP („logged in with entity id”) nie czytamy wcale.
+# Linia ma tylko godzinę, więc datę liczymy od końca pliku (data z nazwy gz albo mtime latest.log):
+# godzina mniejsza niż w poprzedniej linii = minęła północ.
+# Indeks jest przyrostowy: każdy gz czytamy raz, latest.log od zapamiętanego miejsca. Po rotacji
+# latest.log trafia do gz; poznajemy go po skrócie pierwszej linii i czytamy dalej od tego samego miejsca.
+# Sesje otwarte w chwili zatrzymania lub awarii serwera kończą się na ostatniej linii jego logu.
+PL_LINE = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\] \[([^\]/]*)/[A-Z]+\](?: \[[^\]]*\])?: (.*)$")
+PL_EVENT = re.compile(r"^(\S+) (joined|left) the game\s*$")
+PL_UUID = re.compile(r"^UUID of player (\w{1,16}) is ([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*$")
+PL_STOP = re.compile(r"^Stopping (the )?server\b")
+PL_GZ = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(\d+)\.log\.gz$")
+PL_FMT = re.compile(r"§.")
+PL_KEEP_DAYS = 90             # tyle dni sesji trzymamy osobno, starsze tylko w sumach
+PL_HOURLY_DAYS = 30           # wykres godzinowy: ostatnie 30 dni
+
+
+def _pl_ts(y, m, d, secs):
+    return int(time.mktime((y, m, d, secs // 3600, secs // 60 % 60, secs % 60, 0, 0, -1)))
+
+
+def _pl_shift_day(ymd, n):
+    t = time.localtime(time.mktime((ymd[0], ymd[1], ymd[2] + n, 12, 0, 0, 0, 0, -1)))
+    return t.tm_year, t.tm_mon, t.tm_mday
+
+
+def pl_scan(lines, prev_secs=None):
+    """Jedno przejście po liniach (bajty). Zwraca (zdarzenia, liczba północy, sekundy ostatniej linii, czy były linie).
+    Zdarzenie: (północe do tej pory, sekundy doby, rodzaj, dane)."""
+    ev, k, last, seen = [], 0, prev_secs, False
+    for raw in lines:
+        if len(raw) < 11 or raw[0:1] != b"[" or raw[3:4] != b":" or raw[9:10] != b"]":
+            continue                                    # ślady stosu, linie bez czasu
+        try:
+            secs = int(raw[1:3]) * 3600 + int(raw[4:6]) * 60 + int(raw[7:9])
+        except ValueError:
+            continue
+        if last is not None and secs + 60 < last:       # zegar cofnął się: północ
+            k += 1
+        last, seen = secs, True
+        if b" the game" not in raw and b"UUID of player" not in raw and b"Stopping" not in raw:
+            continue
+        m = PL_LINE.match(raw.decode("utf-8", "replace").rstrip("\r\n"))
+        if not m:
+            continue
+        thread, msg = m.group(4), PL_FMT.sub("", m.group(5))
+        if thread == "Server thread":
+            e = PL_EVENT.match(msg)
+            if e and NICK.match(e.group(1)):            # „<Steve> Bob joined the game” z czatu tu nie przejdzie
+                ev.append((k, secs, e.group(2), e.group(1)))
+            elif PL_STOP.match(msg):
+                ev.append((k, secs, "stop", None))
+        elif thread.startswith("User Authenticator"):
+            u = PL_UUID.match(msg)
+            if u:
+                ev.append((k, secs, "uuid", (u.group(1), u.group(2).lower())))
+    return ev, k, last, seen
+
+
+class PlayerStats:
+    """Przyrostowy indeks sesji graczy (state/players/index.json)."""
+
+    def __init__(self, path, logs_dir=None):
+        self.path = path
+        self.logs_dir = logs_dir
+        self.lock = threading.Lock()
+        self.done = set()           # przeczytane gz
+        self.cur = None             # stan latest.log: head, offset, secs, ts, open
+        self.players = {}           # nick.lower() → {name, uuid, s: [[od, do]], old: [s, n], first, last}
+        self.uuids = {}
+        self.ready = False
+        self.dirty = False
+        self.checked = 0
+
+    def logs(self):
+        return self.logs_dir or os.path.join(CONF["SERVER_DIR"], "logs")
+
+    # --- trwałość
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+            if not isinstance(d, dict) or d.get("v") != 1:
+                raise ValueError("format")
+            players = {k: v for k, v in (d.get("players") or {}).items()
+                       if isinstance(v, dict) and NICK.match(str(v.get("name", ""))) and isinstance(v.get("s"), list)}
+            cur = d.get("cur")
+            if cur is not None and not (isinstance(cur, dict) and isinstance(cur.get("offset"), int)):
+                cur = None
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print(f"gtnh-web: indeks graczy nieczytelny ({e}), buduję od nowa", flush=True)
+            try:
+                os.replace(self.path, self.path + ".corrupt")
+            except OSError:
+                pass
+            return
+        with self.lock:
+            self.players, self.cur = players, cur
+            self.done = set(x for x in d.get("done") or [] if isinstance(x, str))
+
+    def save(self):
+        with self.lock:
+            if not self.dirty:
+                return
+            self.dirty = False
+            data = json.dumps({"v": 1, "done": sorted(self.done), "cur": self.cur, "players": self.players},
+                              separators=(",", ":"))
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            write_atomic(self.path, data)
+        except OSError as e:
+            with self.lock:
+                self.dirty = True
+            print(f"gtnh-web: nie zapisano indeksu graczy: {e}", flush=True)
+
+    # --- sesje
+    def _player(self, name):
+        p = self.players.get(name.lower())
+        if not p:
+            p = self.players[name.lower()] = {"name": name, "uuid": None, "s": [], "old": [0, 0], "first": None, "last": None}
+        p["name"] = name                                  # wielkość liter z ostatniego wejścia
+        if self.uuids.get(name.lower()):
+            p["uuid"] = self.uuids[name.lower()]
+        return p
+
+    def _close(self, ctx, key, end):
+        start, name = ctx["open"].pop(key)
+        if end < start:
+            end = start
+        p = self._player(name)
+        p["s"].append([start, end])
+        p["first"] = start if p["first"] is None else min(p["first"], start)
+        p["last"] = end if p["last"] is None else max(p["last"], end)
+        self.dirty = True
+
+    def _close_all(self, ctx, end):
+        for key in list(ctx["open"]):
+            self._close(ctx, key, end)
+
+    def _apply(self, ctx, ev, k_total, last_secs, anchor, anchor_clock=None, not_after=None):
+        """Nadaje zdarzeniom daty (od końca: ostatnia linia jest w dniu anchor) i odtwarza sesje."""
+        day = anchor
+        if anchor_clock is not None and last_secs is not None and last_secs > anchor_clock + 60:
+            day = _pl_shift_day(day, -1)                 # ostatnia linia sprzed północy, zapis po północy
+        shift = 0
+        end_ts = _pl_ts(*day, last_secs) if last_secs is not None else None
+        if not_after and end_ts and end_ts > not_after + 60:     # gz nie może kończyć się po swoim spakowaniu
+            shift = -((end_ts - not_after - 60) // 86400 + 1)
+        floor = ctx.get("ts")
+        if floor and ev:
+            first = _pl_ts(*_pl_shift_day(day, ev[0][0] - k_total + shift), ev[0][1])
+            if first < floor - 60:                        # nie cofamy się przed już policzone linie
+                shift += (floor - 60 - first) // 86400 + 1
+        for k, secs, kind, arg in ev:
+            ts = _pl_ts(*_pl_shift_day(day, k - k_total + shift), secs)
+            if kind == "uuid":
+                self.uuids[arg[0].lower()] = arg[1]
+                if arg[0].lower() in self.players:
+                    self.players[arg[0].lower()]["uuid"] = arg[1]
+                    self.dirty = True
+            elif kind == "joined":
+                key = arg.lower()
+                if key in ctx["open"]:
+                    self._close(ctx, key, ts)
+                ctx["open"][key] = [ts, arg]
+                self._player(arg)
+            elif kind == "left":
+                if arg.lower() in ctx["open"]:
+                    self._close(ctx, arg.lower(), ts)
+            elif kind == "stop":
+                self._close_all(ctx, ts)
+        if last_secs is not None:
+            ctx["secs"] = last_secs
+            ctx["ts"] = _pl_ts(*_pl_shift_day(day, shift), last_secs)
+
+    @staticmethod
+    def _head(f):
+        line = f.readline(4096)
+        return hashlib.sha1(line).hexdigest() if line.endswith(b"\n") else None
+
+    def _gz_files(self):
+        out = []
+        try:
+            for n in os.listdir(self.logs()):
+                m = PL_GZ.match(n)
+                if m:
+                    out.append(((int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))), n))
+        except OSError:
+            pass
+        return sorted(out)
+
+    def _read_gz(self, key, name):
+        path = os.path.join(self.logs(), name)
+        try:
+            mtime = int(os.path.getmtime(path))
+            with gzip.open(path, "rb") as f:
+                head = self._head(f)
+                cur = self.cur
+                if cur and head and cur.get("head") == head:
+                    ctx, left = cur, cur["offset"]       # dokończenie latest.log, który właśnie trafił do gz
+                    f.seek(0)
+                    while left > 0:
+                        b = f.read(min(left, 1 << 20))
+                        if not b:
+                            break
+                        left -= len(b)
+                    self.cur = None
+                else:
+                    ctx = {"open": {}, "secs": None, "ts": None}
+                    f.seek(0)
+                ev, k, last, _ = pl_scan(f, ctx.get("secs"))
+        except (OSError, EOFError, ValueError) as e:
+            print(f"gtnh-web: pomijam {name}: {e}", flush=True)
+            self.done.add(name)
+            return
+        self._apply(ctx, ev, k, last, key[:3], not_after=mtime)
+        if ctx.get("ts"):
+            self._close_all(ctx, ctx["ts"])               # koniec uruchomienia serwera
+        self.done.add(name)
+        self.dirty = True
+
+    def _read_latest(self):
+        path = os.path.join(self.logs(), "latest.log")
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as f:
+                head = self._head(f)
+                if not head:
+                    return
+                cur = self.cur
+                if cur and (cur.get("head") != head or st.st_size < cur["offset"]):
+                    # poprzedni latest.log zniknął bez gz (np. usunięte logi): sesje kończymy na jego ostatniej linii
+                    if cur.get("ts"):
+                        self._close_all(cur, cur["ts"])
+                    cur = self.cur = None
+                if not cur:
+                    cur = self.cur = {"head": head, "offset": 0, "secs": None, "ts": None, "open": {}}
+                    self.dirty = True
+                if st.st_size == cur["offset"]:
+                    return
+                f.seek(cur["offset"])
+                data = f.read()
+        except OSError:
+            return
+        cut = data.rfind(b"\n") + 1                        # niepełnej ostatniej linii nie ruszamy
+        if not cut:
+            return
+        ev, k, last, _ = pl_scan(data[:cut].splitlines(keepends=True), cur.get("secs"))
+        lt = time.localtime(st.st_mtime)
+        self._apply(cur, ev, k, last, (lt.tm_year, lt.tm_mon, lt.tm_mday),
+                    anchor_clock=lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
+        cur["offset"] += cut
+        self.dirty = True
+
+    def _prune(self, now):
+        lim = now - PL_KEEP_DAYS * 86400
+        for p in self.players.values():
+            old = [x for x in p["s"] if x[1] < lim]
+            if old:
+                p["s"] = [x for x in p["s"] if x[1] >= lim]
+                p["old"] = [p["old"][0] + sum(b - a for a, b in old), p["old"][1] + len(old)]
+                self.dirty = True
+
+    def refresh(self, now=None):
+        with self.lock:
+            files = self._gz_files()
+            for key, name in files:
+                if name not in self.done:
+                    self._read_gz(key, name)
+            present = {n for _, n in files}
+            if self.done - present:                       # nazwy usuniętych gz nie są już potrzebne
+                self.done &= present
+                self.dirty = True
+            self._read_latest()
+            self._prune(now or time.time())
+            self.ready = True
+            self.checked = time.time()
+
+    def loop(self):
+        while True:
+            try:
+                self.refresh()
+                self.save()
+            except Exception as e:      # indeks nie może zabić panelu
+                print("player stats:", e, flush=True)
+            time.sleep(60)
+
+    # --- odczyt
+    def summary(self, now, online, running):
+        """Statystyki do strony Gracze. online: nicki z serwera (RCON/ping)."""
+        lt = time.localtime(now)
+        today = _pl_ts(lt.tm_year, lt.tm_mon, lt.tm_mday, 0)
+        week = now - 7 * 86400
+        hstart = now - PL_HOURLY_DAYS * 86400
+        on = {n.lower(): n for n in online} if running else {}
+        hourly = [0.0] * 24
+        first_any = None
+        out = []
+        with self.lock:
+            cur = self.cur or {"open": {}, "ts": None}
+            keys = set(self.players) | set(cur["open"]) | set(on)
+            for key in keys:
+                p = self.players.get(key) or {"name": on.get(key) or cur["open"][key][1], "uuid": self.uuids.get(key),
+                                              "s": [], "old": [0, 0], "first": None, "last": None}
+                ss = [tuple(x) for x in p["s"]]
+                if key in cur["open"]:
+                    st = cur["open"][key][0]
+                    end = now if running else (cur.get("ts") or st)
+                    ss.append((st, max(st, end)))
+                total = p["old"][0] + sum(b - a for a, b in ss)
+                day_s = sum(max(0, b - max(a, today)) for a, b in ss if b > today)
+                week_s = sum(max(0, b - max(a, week)) for a, b in ss if b > week)
+                for a, b in ss:
+                    first_any = a if first_any is None else min(first_any, a)
+                    t = max(a, hstart)
+                    while t < b:
+                        nb = min(b, t - t % 3600 + 3600)
+                        hourly[time.localtime(t).tm_hour] += nb - t
+                        t = nb
+                is_on = key in on
+                last = now if is_on else max([b for _, b in ss] + ([p["last"]] if p["last"] else []), default=None)
+                out.append({"name": p["name"], "uuid": p.get("uuid"), "online": is_on, "last_seen": last,
+                            "first_seen": min([a for a, _ in ss] + ([p["first"]] if p["first"] else []), default=None),
+                            "total": int(total), "sessions": p["old"][1] + len(ss),
+                            "today": int(day_s), "week": int(week_s)})
+        days = max(1.0, min(PL_HOURLY_DAYS, (now - first_any) / 86400)) if first_any else 1.0
+        out.sort(key=lambda x: (not x["online"], -(x["last_seen"] or 0), x["name"].lower()))
+        return {"ready": self.ready, "players": out, "hourly": [round(h / (days * 3600), 3) for h in hourly],
+                "hourly_days": round(days, 1), "total": sum(x["total"] for x in out)}
+
+
+def panel_state_path(sub, fname, env):
+    """state/<sub> (katalog panelu, zakłada go gtnh), a do tego czasu /etc/gtnh/web/<sub>."""
+    if os.environ.get(env):
+        return os.environ[env]
+    main = os.path.join(CONF["STATE"], sub)
+    fb = os.path.join(os.path.dirname(USERS_FILE), sub)
+    if os.path.isdir(main) and os.access(main, os.W_OK):
+        old, new = os.path.join(fb, fname), os.path.join(main, fname)
+        if os.path.exists(old) and not os.path.exists(new):
+            try:
+                shutil.move(old, new)      # przeniesienie po tym, jak gtnh założy katalog
+            except OSError:
+                pass
+        return new
+    return os.path.join(fb, fname)
+
+
+PSTATS = None
 
 
 def logs(cursor, n=400):
@@ -2536,6 +2929,7 @@ PERMS = {
     "api_get_prism": "viewer", "api_get_prism_download": "viewer",
     "api_get_profile": "admin", "api_post_profile_cancel": "operator", "api_get_updates": "admin",
     "api_post_proxy_trust": "admin",
+    "api_get_setup_info": "admin", "api_get_setup_versions": "admin",
 }
 OPERATOR_ACTIONS = {"start", "stop", "restart", "stop-now", "restart-now", "backup", "check", "doctor", "profile-health"}
 
@@ -2545,6 +2939,340 @@ class ApiError(Exception):
     def __init__(self, code, msg):
         super().__init__(msg)
         self.code = code
+
+
+# ------------------------------------------------------------------ setup ---
+# Kreator pierwszej konfiguracji. Nowy instalator stawia tylko narzędzie i panel, tworzy
+# $STATE/setup-pending i /etc/gtnh/web/setup-code (sha256 jednorazowego kodu XXXX-XXXX), bez kont.
+# Dopóki flaga istnieje: bez logowania działają tylko /api/setup/state i /api/setup/claim; claim
+# z poprawnym kodem zakłada pierwsze konto admina i loguje. Resztę kreator robi w sesji admina,
+# a „Zainstaluj i uruchom” to jedno zadanie (job): update → ustawienia → świat → setup finish.
+# Istniejące instalacje nie mają flagi, więc kreatora nigdy nie zobaczą.
+SETUP_CODE_FILE = os.environ.get("GTNH_WEB_SETUP_CODE", os.path.join(os.path.dirname(USERS_FILE), "setup-code"))
+SETUP_FILE = os.environ.get("GTNH_WEB_SETUP", os.path.join(os.path.dirname(USERS_FILE), "setup.json"))
+UPLOAD_BUSY = set()                     # części świata, do których właśnie ktoś pisze (pod SETUP_LOCK)
+SETUP_LOCK = threading.Lock()
+CLAIM_LOCK = threading.Lock()
+SETUP_UPLOAD_ID = re.compile(r"^[0-9a-f]{24}$")
+SETUP_EXTS = (".tar.gz", ".tar.zst", ".tgz", ".zip")
+# Typy świata w paczce GTNH 1.7.10 (sprawdzone w jarach: rwg2, RWG, BiomesOPlenty, Botania).
+# "" = jak w server.properties paczki (dziś rwg2_continents): kreator wtedy nie rusza level-type.
+LEVEL_TYPES = ("", "rwg2_continents", "RWG2", "RWG", "DEFAULT", "LARGEBIOMES", "AMPLIFIED", "BIOMESOP", "FLAT", "botania-skyblock")
+SETUP_CHUNK_MAX = 64 * 2**20
+SETUP_SPACE_FACTOR = 2.2          # archiwum + rozpakowany świat
+
+
+SETUP_FLAG = os.environ.get("GTNH_SETUP_FLAG", os.path.join(os.path.dirname(CONF_FILE), "setup-pending"))
+
+
+def setup_pending():
+    """/etc/gtnh/setup-pending (root 0644): tylko nowy instalator go tworzy, usuwa `gtnh setup finish`."""
+    return os.path.exists(SETUP_FLAG)
+
+
+def setup_code_ok(code):
+    """Kod XXXX-XXXX: wielkie litery, bez myślników i spacji; porównanie skrótów w stałym czasie."""
+    norm = re.sub(r"[\s-]", "", str(code or "")).upper()[:64]
+    got = hashlib.sha256(norm.encode()).hexdigest()
+    want = read(SETUP_CODE_FILE).strip().lower()
+    ok = bool(re.fullmatch(r"[0-9a-f]{64}", want))
+    return hmac.compare_digest(got, want if ok else "0" * 64) and ok and bool(norm)
+
+
+def setup_load():
+    try:
+        d = json.loads(read(SETUP_FILE, "{}"))
+    except ValueError:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def setup_store(d):
+    os.makedirs(os.path.dirname(SETUP_FILE), exist_ok=True)
+    write_atomic(SETUP_FILE, json.dumps(d, ensure_ascii=False))
+    try:
+        os.chmod(SETUP_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def setup_update(**kw):
+    with SETUP_LOCK:
+        d = setup_load()
+        d.update(kw)
+        setup_store(d)
+        return d
+
+
+def upload_dir():
+    return os.path.join(CONF["STATE"], "upload")
+
+
+def setup_upload_cleanup(updir=None):
+    """Po kreatorze: niedokończone wysyłki świata (world-*.part) i wpis upload w setup.json znikają."""
+    with SETUP_LOCK:
+        d = setup_load()
+        if d.pop("upload", None) is not None:
+            setup_store(d)
+        updir = updir or upload_dir()
+        try:
+            names = os.listdir(updir)
+        except OSError:
+            return
+        for n in names:
+            p = os.path.join(updir, n)
+            if n.startswith("world-") and n.endswith(".part") and not os.path.islink(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+def setup_job_running():
+    return JOB.running and JOB.name == "setup"
+
+
+def users_file_broken():
+    """users.json jest, ale nie da się go odczytać (wtedy load_users() widzi {} — claim nie może go nadpisać)."""
+    try:
+        raw = read(USERS_FILE)
+    except OSError:
+        return False
+    if not os.path.exists(USERS_FILE):
+        return False
+    try:
+        d = json.loads(raw or "")
+        return not (isinstance(d, dict) and isinstance(d.get("users", {}), dict))
+    except ValueError:
+        return True
+
+
+def disk_free(path):
+    while path and not os.path.isdir(path):
+        path = os.path.dirname(path)
+    try:
+        return shutil.disk_usage(path or "/").free
+    except OSError:
+        return None
+
+
+def _nicks(v, field):
+    if not isinstance(v, list) or len(v) > 200:
+        raise ApiError(400, f"{field}: nieprawidłowa lista")
+    out = []
+    for n in v:
+        n = str(n).strip()
+        if not NICK.match(n):
+            raise ApiError(400, f"nieprawidłowy nick: {n[:20]}")
+        if n.lower() not in (x.lower() for x in out):
+            out.append(n)
+    return out
+
+
+def setup_validate(d):
+    """Wybory z kreatora → plan instalacji. Wszystko sprawdzone, zanim cokolwiek zacznie się dziać."""
+    if not isinstance(d, dict):
+        raise ApiError(400, "zły format")
+    plan = {}
+    if d.get("eula") is not True:
+        raise ApiError(400, "trzeba zaakceptować EULA Minecrafta")
+    ver = str(d.get("version") or "")
+    if not VERSION_RE.match(ver):
+        raise ApiError(400, "wybierz wersję GTNH")
+    plan["version"] = ver
+    heap = str(d.get("heap") or "auto")
+    if not CONF_CHECK["HEAP"](heap):
+        raise ApiError(400, "nieprawidłowa pamięć (np. 8G)")
+    conf = {"HEAP": heap}
+    if d.get("channel") in ("stable", "beta"):
+        conf["PACK_CHANNEL"] = d["channel"]
+    if "trust_proxy" in d:
+        conf["WEB_TRUST_PROXY"] = "yes" if d.get("trust_proxy") else "no"
+        raw = str(d.get("proxy_from") or "").strip()
+        if raw and not CONF_CHECK["WEB_PROXY_FROM"](raw):
+            raise ApiError(400, "nieprawidłowy adres IP proxy")
+        pf = " ".join(proxy_list(raw) or [])
+        if d.get("trust_proxy") and not pf:
+            raise ApiError(400, "podaj adres IP proxy")
+        conf["WEB_PROXY_FROM"] = pf
+    plan["conf"] = conf
+    pr = d.get("props") or {}
+    if not isinstance(pr, dict):
+        raise ApiError(400, "zły format")
+    props = {}
+    motd = str(pr.get("motd", "GT New Horizons"))
+    if len(motd) > 120 or "\n" in motd or "\r" in motd:
+        raise ApiError(400, "MOTD: najwyżej 120 znaków, jedna linia")
+    props["motd"] = motd
+    for key, lo, hi in (("max-players", 1, 1000), ("gamemode", 0, 3), ("difficulty", 0, 3), ("server-port", 1024, 65535)):
+        v = str(pr.get(key, "")).strip()
+        if v:
+            if not v.isdigit() or not lo <= int(v) <= hi:
+                raise ApiError(400, f"{key}: wartość {lo}–{hi}")
+            props[key] = str(int(v))
+    port = int(props.get("server-port") or 25565)
+    if port == int(CONF.get("WEB_PORT") or 8080):
+        raise ApiError(400, "port serwera jest zajęty przez panel")
+    if d.get("rcon") and port == 25575:
+        raise ApiError(400, "port serwera koliduje z RCON (25575)")
+    for key in ("hardcore", "pvp"):
+        if key in pr:
+            props[key] = "true" if pr[key] in (True, "true") else "false"
+    w = d.get("world") or {}
+    if not isinstance(w, dict) or w.get("mode", "new") not in ("new", "import"):
+        raise ApiError(400, "zły format")
+    if w.get("mode", "new") == "new":
+        seed = str(w.get("seed") or "")
+        if len(seed) > 64 or "\n" in seed or "\r" in seed:
+            raise ApiError(400, "seed: najwyżej 64 znaki")
+        lt = str(w.get("type") or "")
+        if lt not in LEVEL_TYPES:
+            raise ApiError(400, "nieznany typ świata")
+        props["level-seed"] = seed
+        if lt:
+            props["level-type"] = lt
+        gen = str(w.get("generator") or "")
+        if lt == "FLAT" and gen:
+            if len(gen) > 300 or not re.fullmatch(r"[0-9A-Za-z;,:*_.-]+", gen):
+                raise ApiError(400, "nieprawidłowe ustawienia generatora")
+            props["generator-settings"] = gen
+    else:
+        uid = str(w.get("upload") or "")
+        up = setup_load().get("upload") or {}
+        if up.get("id") != uid or not up.get("done") or not os.path.isfile(up.get("path", "")):
+            raise ApiError(400, "najpierw wyślij świat do końca")
+        plan["world"] = up["path"]
+    wl = _nicks(d.get("whitelist") or [], "whitelista")
+    ops = _nicks(d.get("ops") or [], "operatorzy")
+    props["white-list"] = "true" if d.get("whitelist_on", True) else "false"
+    plan["props"] = props
+    plan["players"] = {"whitelist": wl, "ops": ops}
+    plan["rcon"] = bool(d.get("rcon", True))
+    sched = {}
+    for what in ("backup", "update"):
+        v = str((d.get("schedule") or {}).get(what) or "")
+        if v:
+            if v != "off" and not re.fullmatch(r"[0-9A-Za-z*:/,. -]{1,60}", v):
+                raise ApiError(400, f"nieprawidłowy harmonogram: {what}")
+            sched[what] = v
+    plan["schedule"] = sched
+    pub = d.get("public") or {}
+    if pub:
+        plan["prism"] = prism_validate({k: pub[k] for k in ("server_addr", "base_url") if k in pub}, prism_settings())
+    return plan
+
+
+def setup_stream(args, log):
+    """gtnh przez mostek, wyjście na żywo do logu joba; zwraca kod wyjścia."""
+    p = subprocess.Popen(gtnh_argv(*args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, text=True, errors="replace")
+    for line in p.stdout:
+        log(ANSI.sub("", line.rstrip("\n")))
+    return p.wait()
+
+
+def setup_install(plan, log):
+    """Zadanie „Zainstaluj i uruchom”. Każdy krok można powtórzyć: ponowne uruchomienie po błędzie
+    zaczyna od początku, a gotowe kroki niczego nie psują."""
+    global CONF
+    def step(title):
+        log(f"› {title}")
+    def must(rc, what):
+        if rc:
+            raise RuntimeError(f"{what}: nie udało się (kod {rc})")
+    updir = upload_dir()
+
+    installed = read(os.path.join(CONF["STATE"], "version")).strip()
+    if installed != plan["version"]:
+        step(f"Instalacja GTNH {plan['version']}")
+        must(setup_stream(["-y", "update", plan["version"]], log), "instalacja")
+    else:
+        log(f"✔ GTNH {installed} już zainstalowany")
+    step("EULA")
+    must(setup_stream(["eula", "accept"], log), "EULA")
+    step("Ustawienia panelu i Javy")
+    for k, v in plan["conf"].items():
+        rc, out = gtnh("set", k, v)
+        if rc:
+            raise RuntimeError(f"{k}: {gtnh_msg(out)}")
+    CONF = load_conf()
+    step("server.properties")
+    props = dict(plan["props"])
+    if plan["rcon"]:
+        cur = server_props()
+        props.update({"enable-rcon": "true", "rcon.port": cur.get("rcon.port") or "25575",
+                      "rcon.password": cur.get("rcon.password") or secrets.token_urlsafe(18)})
+    props_save(props)
+    log("✔ server.properties zapisany")
+    if plan.get("world"):
+        step("Import świata")
+        must(setup_stream(["world", "import", plan["world"]], log), "import świata")
+    if plan.get("prism"):
+        prism_save(plan["prism"])
+        log("✔ adres publiczny zapisany")
+    for what, spec in plan["schedule"].items():
+        step(f"Harmonogram: {what}")
+        rc, out = gtnh("schedule", what, spec)
+        if rc:
+            raise RuntimeError(f"{what}: {gtnh_msg(out)}")
+        log("✔ " + (gtnh_msg(out) if out.strip() else f"{what}: {spec}"))
+    setup_update(players=plan["players"], players_applied=False)
+    step("Pierwsze uruchomienie serwera")
+    must(setup_stream(["setup", "finish"], log), "setup finish")
+    setup_update(finished=int(time.time()))
+    setup_upload_cleanup(updir)
+    log("✔ Gotowe. Serwer startuje; gracze z kreatora trafią na whitelistę, gdy będzie gotowy.")
+    start_players_apply()
+
+
+_APPLY = {"thread": None}
+
+
+def start_players_apply():
+    t = _APPLY["thread"]
+    if t and t.is_alive():
+        return
+    _APPLY["thread"] = threading.Thread(target=setup_apply_players, daemon=True)
+    _APPLY["thread"].start()
+
+
+def setup_apply_players(wait=7200, poll=10):
+    """Whitelista i opy z kreatora: przed pierwszym startem nie ma RCON ani UUID graczy,
+    więc wysyłamy komendy, gdy serwer już przyjmuje połączenia."""
+    d = setup_load()
+    pl = d.get("players") or {}
+    if d.get("players_applied") or not (pl.get("whitelist") or pl.get("ops")):
+        return
+    end = time.time() + wait
+    while time.time() < end:
+        now, _, _ = METRICS.snapshot()
+        if now.get("ready") and not setup_pending():
+            break
+        time.sleep(poll)
+    else:
+        return
+    res = {}
+    for n in pl.get("whitelist") or []:
+        ok, out, _ = server_cmd(f"whitelist add {n}")
+        res[f"whitelist {n}"] = bool(ok)
+    for n in pl.get("ops") or []:
+        ok, out, _ = server_cmd(f"op {n}")
+        res[f"op {n}"] = bool(ok)
+    setup_update(players_applied=all(res.values()), players_result=res)
+
+
+def stat_regular(st):
+    import stat as _stat
+    return _stat.S_ISREG(st.st_mode)
+
+
+def setup_upload_meta():
+    up = setup_load().get("upload")
+    return up if isinstance(up, dict) and SETUP_UPLOAD_ID.match(str(up.get("id", ""))) else None
+
+
+def setup_upload_part(up):
+    return os.path.join(upload_dir(), f"world-{up['id']}.part")
 
 
 # ── PWA: manifest, ikony i service worker ────────────────────────────────────
@@ -2804,6 +3532,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "brak nagłówka X-GTNH")
         if path == "/api/login" and method == "POST":
             return self.login()
+        if path == "/api/setup/state" and method == "GET":
+            return self.setup_state()
+        if path == "/api/setup/claim" and method == "POST":
+            return self.setup_claim()
         if not self._authed():
             self._drain()
             raise ApiError(401, "zaloguj się")
@@ -2940,7 +3672,222 @@ class Handler(BaseHTTPRequestHandler):
         me = {"ok": True, "user": self.user, "role": self.role}
         if self.role == "admin":
             me["proxy_untrusted"] = self.proxy_untrusted()
+            me["setup"] = setup_pending()
         return self._send(200, me)
+
+    # --- kreator pierwszej konfiguracji
+    def setup_state(self):
+        """Bez logowania: czy trwa pierwsza konfiguracja i czy konto admina już powstało."""
+        pending = setup_pending()
+        return self._send(200, {"pending": pending, "claimed": bool(load_users()) if pending else True})
+
+    def setup_claim(self):
+        """Kod z instalatora + login i hasło pierwszego admina → konto i sesja. Tylko raz."""
+        ip = self.ip()
+        d = self._body()
+        self.audit_name = "setup/claim"
+        wait = throttled("ip:" + ip)
+        if wait:
+            raise ApiError(429, f"za dużo prób — spróbuj za {int(wait) + 1} s")
+        if not setup_pending():
+            raise ApiError(409, "pierwsza konfiguracja jest już zakończona")
+        login, pw = str(d.get("user", "")).strip().lower()[:64], str(d.get("password", ""))[:256]
+        with CLAIM_LOCK:
+            if users_file_broken():
+                raise ApiError(409, "plik kont (users.json) jest uszkodzony — napraw go albo usuń")
+            users = load_users()
+            if users:
+                raise ApiError(409, "konto administratora już istnieje — zaloguj się")
+            if not setup_code_ok(d.get("code")):
+                note_fail("ip:" + ip, 10)
+                self.audit_target = "zły kod"
+                time.sleep(0.5)
+                raise ApiError(401, "nieprawidłowy kod z instalatora")
+            user_add(users, login, "admin", pw)
+            save_users(users)
+        with AUTH_LOCK:
+            FAILS.pop("ip:" + ip, None)
+        self.user, self.role, self.audit_target = login, "admin", f"user={login}"
+        tok = new_session(login, users[login].get("pw_changed"))
+        return self._send(200, {"ok": True, "user": login, "role": "admin"},
+                          extra={"Set-Cookie": self._cookie(tok, SESSION_TTL)})
+
+    def api_get_setup_info(self, q):
+        """Dane do kreatora: zasoby kontenera, obecne ustawienia, szkic wyborów, stan wysyłki świata."""
+        conf = load_conf()
+        d = setup_load()
+        up = setup_upload_meta()
+        if up and not up.get("done"):
+            try:
+                up = {**up, "received": os.path.getsize(setup_upload_part(up))}
+            except OSError:
+                up = {**up, "received": 0}
+        props = server_props()
+        return self._send(200, {
+            "pending": setup_pending(), "draft": d.get("draft") or {}, "finished": d.get("finished"),
+            "mem_total": meminfo().get("MemTotal"), "cores": os.cpu_count(), "disk_free": disk_free(upload_dir()),
+            "version": read(os.path.join(CONF["STATE"], "version")).strip() or None,
+            "conf": {k: conf.get(k, "") for k in ("HEAP", "PACK_CHANNEL", "WEB_PORT", "WEB_TRUST_PROXY", "WEB_PROXY_FROM")},
+            "props": {k: props.get(k) for k in ("motd", "max-players", "gamemode", "difficulty", "server-port")},
+            "prism": {k: prism_settings().get(k) for k in ("server_addr", "base_url")},
+            "conn": self.conn_info(), "origin": self.origin(), "level_types": list(LEVEL_TYPES),
+            "upload": up, "players_result": d.get("players_result")})
+
+    def api_get_setup_versions(self, q):
+        """Wersje GTNH do wyboru (gtnh versions): od najnowszej; beta=1 dokłada bety i RC."""
+        rc, out = gtnh("versions", *(["--beta"] if q.get("beta") == "1" else []), timeout=60)
+        if rc:
+            raise ApiError(502, gtnh_msg(out) or "nie udało się pobrać listy wersji")
+        vers = [l.strip() for l in out.splitlines() if VERSION_RE.match(l.strip())]
+        if not vers:
+            raise ApiError(502, "nie udało się pobrać listy wersji")
+        return self._send(200, {"versions": vers[:200]})
+
+    def api_post_setup_draft(self, q):
+        """Szkic wyborów (powrót do kreatora po odświeżeniu lub z innego urządzenia)."""
+        draft = self._json().get("draft")
+        if not setup_pending():
+            raise ApiError(409, "pierwsza konfiguracja jest już zakończona")
+        if not isinstance(draft, dict) or len(json.dumps(draft)) > 64 * 1024:
+            raise ApiError(400, "zły format")
+        self.audit_name = None
+        setup_update(draft=draft)
+        return self._send(200, {"ok": True})
+
+    def api_post_setup_install(self, q):
+        """„Zainstaluj i uruchom”: sprawdza wszystkie wybory, potem jedno zadanie z logiem."""
+        if not setup_pending():
+            raise ApiError(409, "pierwsza konfiguracja jest już zakończona")
+        plan = setup_validate(self._json().get("choices"))
+        self.audit_target = f"version={plan['version']}"
+        if not JOB.start("setup", "Instalacja i pierwsze uruchomienie", lambda log: setup_install(plan, log)):
+            raise ApiError(409, f"trwa już operacja: {JOB.label}")
+        return self._send(200, {"ok": True})
+
+    def api_post_setup_upload(self, q):
+        """Wysyłka świata w kawałkach: start (nazwa, rozmiar) / finish / cancel."""
+        d = self._json()
+        op = d.get("op")
+        if not setup_pending():
+            raise ApiError(409, "pierwsza konfiguracja jest już zakończona")
+        if setup_job_running():
+            raise ApiError(409, "trwa instalacja — poczekaj na jej koniec")
+        with SETUP_LOCK:
+            st = setup_load()
+            old = setup_upload_meta()
+            if op == "start":
+                name = os.path.basename(str(d.get("name", "")))[:200]
+                ext = next((e for e in SETUP_EXTS if name.lower().endswith(e)), None)
+                try:
+                    size = int(d.get("size"))
+                except (TypeError, ValueError):
+                    raise ApiError(400, "nieprawidłowy rozmiar")
+                if not ext:
+                    raise ApiError(400, "świat: plik .zip, .tar.gz albo .tar.zst")
+                if size < 0:
+                    raise ApiError(400, "nieprawidłowy rozmiar")
+                if size == 0:
+                    raise ApiError(400, "pusty plik")
+                free = disk_free(upload_dir())
+                if free is not None and free < size * SETUP_SPACE_FACTOR:
+                    raise ApiError(507, f"za mało miejsca: potrzeba ok. {size * SETUP_SPACE_FACTOR / 2**30:.1f} GB, "
+                                        f"wolne {free / 2**30:.1f} GB")
+                if old:
+                    for pth in (setup_upload_part(old), old.get("path", "")):
+                        try:
+                            os.remove(pth)
+                        except OSError:
+                            pass
+                up = {"id": secrets.token_hex(12), "name": name, "ext": ext, "size": size, "done": False}
+                os.makedirs(upload_dir(), exist_ok=True)
+                fd = os.open(setup_upload_part(up), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o640)
+                os.close(fd)
+                st["upload"] = up
+                setup_store(st)
+                self.audit_target = f"name={name} size={size}"
+                return self._send(200, {"ok": True, "id": up["id"], "received": 0})
+            if not old or str(d.get("id")) != old["id"]:
+                raise ApiError(404, "nie ma takiej wysyłki")
+            part = setup_upload_part(old)
+            if op == "cancel":
+                for pth in (part, old.get("path", "")):
+                    try:
+                        os.remove(pth)
+                    except OSError:
+                        pass
+                st.pop("upload", None)
+                setup_store(st)
+                return self._send(200, {"ok": True})
+            if op == "finish":
+                if old.get("done"):
+                    return self._send(200, {"ok": True})
+                if os.path.islink(part) or not os.path.isfile(part) or os.path.getsize(part) != old["size"]:
+                    raise ApiError(409, "plik nie jest jeszcze kompletny")
+                dst = os.path.join(upload_dir(), f"world-{old['id']}{old['ext']}")
+                os.replace(part, dst)
+                fix_owner(dst)
+                old.update(done=True, path=dst)
+                st["upload"] = old
+                setup_store(st)
+                return self._send(200, {"ok": True})
+        raise ApiError(400, "nieznana operacja")
+
+    def api_put_setup_upload(self, q):
+        """Kawałek świata: offset musi się zgadzać z tym, co już dotarło (wznawianie po zerwaniu)."""
+        up = setup_upload_meta()
+        if not setup_pending() or not up or q.get("id") != up["id"] or up.get("done"):
+            self._drain()
+            raise ApiError(404, "nie ma takiej wysyłki")
+        self.audit_name = None
+        part = setup_upload_part(up)
+        n = self._clen(-1)
+        if n < 0:
+            raise ApiError(411, "brak Content-Length")
+        try:
+            off = int(q.get("offset", "-1"))
+        except ValueError:
+            off = -1
+        if setup_job_running():
+            self._drain()
+            raise ApiError(409, "trwa instalacja — poczekaj na jej koniec")
+        with SETUP_LOCK:
+            try:
+                have = os.lstat(part)
+            except OSError:
+                self._drain()
+                raise ApiError(404, "nie ma takiej wysyłki")
+            if not stat_regular(have):
+                self._drain()
+                raise ApiError(400, "nieprawidłowy plik")
+            if part in UPLOAD_BUSY:
+                self._drain()
+                return self._send(409, {"error": tr_msg("ten fragment jest już wysyłany"), "received": have.st_size})
+            if off != have.st_size or n > SETUP_CHUNK_MAX or off + n > up["size"]:
+                self._drain()
+                return self._send(409, {"error": tr_msg("zły fragment — wznów od miejsca, które już dotarło"),
+                                        "received": have.st_size})
+            free = disk_free(part)
+            if free is not None and free < (up["size"] - off) + up["size"] * (SETUP_SPACE_FACTOR - 1):
+                self._drain()
+                raise ApiError(507, "za mało miejsca na dysku")
+            fd = os.open(part, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+            UPLOAD_BUSY.add(part)
+        got = 0                                            # odczyt z sieci bez SETUP_LOCK: wolny klient nie blokuje kreatora
+        try:
+            while got < n:
+                chunk = self.rfile.read(min(n - got, 1 << 20))
+                if not chunk:
+                    break
+                os.write(fd, chunk)
+                got += len(chunk)
+        finally:
+            os.close(fd)
+            with SETUP_LOCK:
+                UPLOAD_BUSY.discard(part)
+        if got < n:                                        # zerwane: to, co dotarło, zostaje; klient wznawia od received
+            self.close_connection = True
+            return self._send(400, {"error": tr_msg("przerwane wysyłanie"), "received": off + got})
+        return self._send(200, {"ok": True, "received": off + n})
 
     # --- użytkownicy (admin)
     def api_get_users(self, q):
@@ -3035,6 +3982,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "nieznana akcja")
         if a not in OPERATOR_ACTIONS and self.role != "admin":
             raise ApiError(403, "brak uprawnień")
+        if a in ("start", "restart", "restart-now") and setup_pending():
+            raise ApiError(423, "najpierw dokończ kreator pierwszej konfiguracji")
         if a == "restore" and not BACKUP_NAME.match(arg):
             raise ApiError(400, "nieprawidłowa nazwa backupu")
         if a == "su-restore":
@@ -3064,6 +4013,20 @@ class Handler(BaseHTTPRequestHandler):
     # --- players
     def api_get_players(self, q):
         return self._send(200, players_data())
+
+    def api_get_players_stats(self, q):
+        """Statystyki graczy z logów: ostatnio widziany, łączny czas, sesje, dziś/7 dni, aktywność godzinowa."""
+        st = PSTATS
+        if st is None:
+            return self._send(200, {"ready": False, "players": [], "hourly": [0] * 24, "hourly_days": 0, "total": 0})
+        if st.ready and time.time() - st.checked > 15 and st.lock.acquire(blocking=False):
+            st.lock.release()
+            try:
+                st.refresh()
+            except Exception as e:
+                print("player stats:", e, flush=True)
+        pd = players_data()
+        return self._send(200, st.summary(time.time(), pd["online"], pd["running"]))
 
     def api_post_players(self, q):
         d = self._json()
@@ -3613,6 +4576,12 @@ def main():
     threading.Thread(target=METRICS.store.loop, daemon=True).start()
     threading.Thread(target=METRICS.loop, daemon=True).start()
     threading.Thread(target=prism_auto_loop, daemon=True).start()
+    if not setup_pending() and setup_load().get("finished"):
+        start_players_apply()
+    global PSTATS
+    PSTATS = PlayerStats(panel_state_path("players", "index.json", "GTNH_WEB_PLAYERS"))
+    PSTATS.load()
+    threading.Thread(target=PSTATS.loop, daemon=True).start()
     srv = ThreadingHTTPServer((bind, port), Handler)
     srv.daemon_threads = True
     print(f"gtnh-web: http://{bind}:{port}/", flush=True)
@@ -3620,6 +4589,8 @@ def main():
     def stop(signum, frame):          # systemctl stop/restart: historia wykresów nie gubi ostatniej minuty
         METRICS.store.flush_open(time.time() + 3600)
         METRICS.store.save()
+        if PSTATS:
+            PSTATS.save()
         raise SystemExit(0)
     import signal
     signal.signal(signal.SIGTERM, stop)

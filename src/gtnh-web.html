@@ -136,6 +136,10 @@ main{overflow-y:auto;height:100%;display:flex;flex-direction:column}
 .chart svg{display:block;width:100%;height:150px;overflow:visible}
 .chart .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12px;padding:5px 9px;border-radius:7px;white-space:nowrap;transform:translate(-50%,-110%);display:none}
 .chart .now{font:600 22px var(--head)}
+.pl-hour{margin-bottom:6px}
+.pl-hour svg{height:170px;touch-action:pan-y}
+.pl-hour .bar{transition:opacity .12s}
+.pl-hour svg.hov .bar:not(.on){opacity:.45}
 .chartleg{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:12.5px;color:var(--dim)}
 .chartleg span{display:inline-flex;align-items:center;gap:6px}
 .chartleg i{display:inline-block;width:3px;height:12px;border-radius:2px}
@@ -494,6 +498,9 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
           <form class="row" id="wlForm" data-min="operator"><input id="wlNick" placeholder="Nick gracza" maxlength="16" class="grow" style="width:auto"><button class="pri">Dodaj</button></form>
           <div class="tw" style="max-height:520px;overflow:auto"><table><tbody id="wlList"></tbody></table></div></div>
       </div>
+      <div class="card" id="plStatsCard"><header><h2>Statystyki</h2><span class="faint" style="font-size:13px" id="plStatsSum"></span></header>
+        <div class="chart pl-hour" id="plHour"><div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><h3>Aktywność wg godziny</h3><span class="faint" style="font-size:12.5px" id="plHourNote"></span></div><svg role="img"></svg><div class="tip"></div></div>
+        <div class="tw" style="max-height:560px;overflow:auto"><table class="stack"><thead><tr><th>Gracz</th><th>Ostatnio w grze</th><th class="r">Dziś</th><th class="r">7 dni</th><th class="r">Łącznie</th><th class="r">Sesje</th></tr></thead><tbody id="plStats"></tbody></table></div></div>
     </section>
 
     <section class="page" id="p-config" hidden>
@@ -760,6 +767,22 @@ const EN = {
 "Nowe hasło (min. 10 znaków)": "New password (min. 10 characters)",
 "Nowe hasło (puste = wygeneruj)": "New password (empty = generate)",
 "Wygeneruj losowe": "Generate random",
+"Ostatnio w grze": "Last seen",
+"Statystyki": "Statistics",
+"Aktywność wg godziny": "Activity by hour",
+"Gracz": "Player",
+"Dziś": "Today",
+"Łącznie": "Total",
+"Sesje": "Sessions",
+"przed chwilą": "just now",
+"graczy: {0} · łącznie {1}": "players: {0} · total {1}",
+"pierwszy raz: {0}": "first seen: {0}",
+"gra teraz": "playing now",
+"Nikt jeszcze nie grał.": "Nobody has played yet.",
+"Statystyki zbierają się z logów serwera…": "Statistics are being collected from the server logs…",
+"średnia liczba graczy, ostatnie {0} dni": "average players online, last {0} days",
+"szczyt {0}": "peak {0}",
+"średnio {0} graczy": "{0} players on average",
 "Pokaż hasło": "Show password",
 "Zmień hasło: {0}": "Change password: {0}",
 "Właściciel": "Owner",
@@ -1524,7 +1547,63 @@ async function loadPlayers() {
   $("#wlOn").checked = P.whitelist_on; $("#wlOn").disabled = off || !can("operator");
   $("#wlList").innerHTML = P.whitelist.length ? P.whitelist.map(n => `<tr><td>${who(n)}</td><td class="act" data-min="operator"><button class="sm icon ghost danger" title="${esc(T("Usuń z whitelisty"))}" data-pl="whitelist-remove" data-n="${esc(n)}">${ico("trash")}</button></td></tr>`).join("") : `<tr><td class="faint">${T("Pusta")}</td></tr>`;
   $$("#wlForm button").forEach(b => b.disabled = off);
+  loadPlayerStats();
 }
+
+/* statystyki graczy: czas gry z logów serwera, aktywność wg godziny (śr. liczba graczy) */
+let PST = null;
+function ago(t) {
+  if (!t) return "—";
+  const s = Date.now() / 1000 - t, fmt = new Intl.RelativeTimeFormat(LOC(), {numeric: "auto"});
+  if (s < 60) return T("przed chwilą");
+  if (s < 3600) return fmt.format(-Math.floor(s / 60), "minute");
+  if (s < 86400) return fmt.format(-Math.floor(s / 3600), "hour");
+  if (s < 30 * 86400) return fmt.format(-Math.floor(s / 86400), "day");
+  return when(t);
+}
+const avgFmt = v => v.toLocaleString(LOC(), {minimumFractionDigits: 1, maximumFractionDigits: 1});
+async function loadPlayerStats() {
+  try { PST = await api("/api/players/stats"); } catch (e) { return; }
+  const ps = PST.players || [];
+  $("#plStatsSum").textContent = ps.length ? T("graczy: {0} · łącznie {1}", ps.length, dur(PST.total)) : "";
+  const tm = v => v ? dur(v) : "—";
+  $("#plStats").innerHTML = ps.length ? ps.map(p => `<tr><td title="${esc(p.first_seen ? T("pierwszy raz: {0}", when(p.first_seen)) : "")}"><span class="row" style="gap:10px">${avatar(p.name)}<b>${esc(p.name)}</b></span></td>
+    <td>${p.online ? `<span class="tag ok">${T("gra teraz")}</span>` : `<span title="${esc(when(p.last_seen))}">${esc(ago(p.last_seen))}</span>`}</td>
+    <td class="r">${tm(p.today)}</td><td class="r">${tm(p.week)}</td><td class="r"><b>${tm(p.total)}</b></td><td class="r">${p.sessions}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="faint">${T(PST.ready ? "Nikt jeszcze nie grał." : "Statystyki zbierają się z logów serwera…")}</td></tr>`;
+  drawHourly();
+}
+function drawHourly() {
+  const box = $("#plHour"), svg = box.querySelector("svg"), tip = box.querySelector(".tip");
+  if (!PST || box.closest("[hidden]")) return;
+  const hv = PST.hourly || [], W = svg.clientWidth || 300, H = 170, L = 34, R = 6, Tp = 12, Bt = 22;
+  const peak = Math.max(0, ...hv);
+  $("#plHourNote").textContent = peak ? T("średnia liczba graczy, ostatnie {0} dni", Math.max(1, Math.round(PST.hourly_days))) : "";
+  if (!peak) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--faint)" font-size="13">${esc(T("brak danych"))}</text>`; svg.onpointermove = svg.onpointerleave = null; tip.style.display = "none"; return; }
+  const step = peak <= 1 ? 0.25 : peak <= 2 ? 0.5 : peak <= 5 ? 1 : Math.ceil(peak / 5);
+  const max = Math.ceil(peak / step) * step, cw = (W - L - R) / 24, bw = Math.max(2, cw - 2);
+  const y = v => Tp + (1 - v / max) * (H - Tp - Bt), base = H - Bt;
+  const ticks = [0, max / 2, max];
+  const grid = ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" fill="var(--faint)" font-size="11">${avgFmt(v)}</text>`).join("");
+  const hh = h => String(h).padStart(2, "0") + ":00";
+  const xl = [0, 6, 12, 18].map(h => `<text x="${L + h * cw + cw / 2}" y="${H - 5}" text-anchor="middle" fill="var(--faint)" font-size="11">${hh(h)}</text>`).join("");
+  const bars = hv.map((v, h) => {
+    const x0 = L + h * cw + (cw - bw) / 2, top = y(v), hgt = base - top, r = Math.min(4, bw / 2, hgt);
+    return v > 0 ? `<path class="bar" data-h="${h}" fill="var(--acc)" d="M${x0},${base}V${top + r}Q${x0},${top} ${x0 + r},${top}H${x0 + bw - r}Q${x0 + bw},${top} ${x0 + bw},${top + r}V${base}Z"/>` : "";
+  }).join("");
+  const pk = hv.indexOf(peak), px = L + pk * cw + cw / 2;
+  const peakLbl = `<text x="${Math.min(Math.max(px, L + 30), W - R - 30)}" y="${y(peak) - 4}" text-anchor="middle" fill="var(--ink)" font-size="11.5" font-weight="600">${esc(T("szczyt {0}", hh(pk)))}</text>`;
+  svg.setAttribute("aria-label", T("Aktywność wg godziny") + ": " + hv.map((v, h) => `${hh(h)} ${avgFmt(v)}`).join(", "));
+  svg.innerHTML = `${grid}${xl}${bars}${peakLbl}<line x1="${L}" x2="${W - R}" y1="${base}" y2="${base}" stroke="var(--dim)" stroke-width="1"/><rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/>`;
+  svg.onpointermove = e => {
+    const r = svg.getBoundingClientRect(), h = Math.min(23, Math.max(0, Math.floor((e.clientX - r.left - L) / cw)));
+    svg.classList.add("hov"); svg.querySelectorAll(".bar").forEach(b => b.classList.toggle("on", +b.dataset.h === h));
+    tip.style.display = "block"; tip.style.left = Math.min(Math.max(L + h * cw + cw / 2, 90), W - 90) + "px"; tip.style.top = (y(hv[h]) + 30) + "px";
+    tip.textContent = `${hh(h)}–${hh((h + 1) % 24)} · ${T("średnio {0} graczy", avgFmt(hv[h]))}`;
+  };
+  svg.onpointerleave = () => { svg.classList.remove("hov"); tip.style.display = "none"; };
+}
+new ResizeObserver(() => drawHourly()).observe($("#plHour"));
 async function plOp(op, name) {
   let reason = "";
   if (op === "kick") { const r = await ask({title: T("Wyrzucić {0}?", name), text: T("Powód (opcjonalnie):"), input: "", ok: "Wyrzuć"}); if (r === null) return; reason = r; }

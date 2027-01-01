@@ -4054,6 +4054,9 @@ class Handler(BaseHTTPRequestHandler):
             if not m or not 10 <= int(m.group(1)) <= 600:
                 raise ApiError(400, "czas profilowania: 10–600 s")
             arg = arg or "60"
+        # restart/stop z panelu zawsze od razu (bez odliczania); restart-now/stop-now zostają jako aliasy.
+        # Harmonogram, aktualizacje i rollback idą przez gtnh, nie przez te akcje: dalej ostrzegają graczy.
+        a = {"restart": "restart-now", "stop": "stop-now"}.get(a, a)
         label, build = ACTIONS[a]
         if not JOB.start(a, label, build(arg)):
             raise ApiError(409, f"trwa już operacja: {JOB.label}")

@@ -388,7 +388,7 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
   <form id="loginForm">
     <div class="row" style="justify-content:space-between"><svg class="i" style="width:44px;height:44px"><use href="#i-logo"/></svg><div class="seg" data-lang></div></div>
     <div><h1>GT New Horizons</h1><p class="dim" style="margin:6px 0 0">Zaloguj się do panelu serwera.</p></div>
-    <label class="f">Login<input id="loginUser" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+    <label class="f">Login<input id="loginUser" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
     <label class="f">Hasło<input id="loginPw" type="password" autocomplete="current-password" required></label>
     <p id="loginSetup" class="banner info" style="margin:0" hidden>Trwa pierwsza konfiguracja serwera. Zaloguj się kontem administratora utworzonym w kreatorze, aby ją dokończyć.</p>
     <p id="loginErr" style="margin:0;color:var(--bad)" hidden></p>
@@ -559,8 +559,6 @@ body.r-viewer [data-min=operator],body:not(.r-admin) [data-min=admin]{display:no
           <p class="faint" data-min="admin" style="font-size:12.5px;margin:0" id="spNote"></p>
           <div id="spLink"></div>
           <div class="tw" data-min="admin"><table><tbody id="spDumps"></tbody></table></div></div>
-        <div class="card"><h2>Natychmiast</h2><p class="desc">Bez odliczania dla graczy. Używaj, gdy nikt nie gra albo serwer nie odpowiada.</p>
-          <div class="row"><button data-act="restart-now"><svg class="i"><use href="#i-rot"/></svg>Restart teraz</button><button class="danger" data-act="stop-now"><svg class="i"><use href="#i-stop"/></svg>Stop teraz</button></div></div>
       </div>
       <div class="card"><header><h2 id="sysJobT">Ostatnia operacja</h2><span id="sysJobS"></span></header><pre class="code" id="sysJob" style="max-height:520px">Brak operacji w tej sesji panelu.</pre></div>
     </section>
@@ -768,6 +766,7 @@ const EN = {
 "Nowe hasło (puste = wygeneruj)": "New password (empty = generate)",
 "Wygeneruj losowe": "Generate random",
 "Ostatnio w grze": "Last seen",
+"RCON zadziała po restarcie serwera.": "RCON starts working after a server restart.",
 "Statystyki": "Statistics",
 "Aktywność wg godziny": "Activity by hour",
 "Gracz": "Player",
@@ -1086,7 +1085,11 @@ function showLogin() {
   const insecure = location.protocol === "http:" && !LAN_HOST.test(location.hostname);
   $("#loginHttp").hidden = !insecure;
   if (insecure) $("#loginHttp").textContent = T("Połączenie bez HTTPS: hasło i sesja idą otwartym tekstem. Wystaw panel przez reverse proxy z HTTPS.");
-  $("#app").hidden = true; $("#login").hidden = false; loginClientBox(); ($("#loginUser").value ? $("#loginPw") : $("#loginUser")).focus(); }
+  const fresh = $("#login").hidden;
+  $("#app").hidden = true; $("#login").hidden = false; loginClientBox();
+  const ae = document.activeElement;
+  if (fresh && (!ae || ae === document.body)) $("#loginUser").focus();
+}
 $("#loginForm").onsubmit = async e => {
   e.preventDefault(); $("#loginErr").hidden = true;
   try { await api("/api/login", {username: $("#loginUser").value.trim(), password: $("#loginPw").value}); $("#loginPw").value = ""; boot(); }
@@ -1121,8 +1124,8 @@ document.addEventListener("click", e => { if ($("#side").classList.contains("ope
 
 /* ================= actions & job dock ================= */
 const CONFIRM = {
-  stop: ["Zatrzymać serwer?", "Gracze dostaną ostrzeżenie z odliczaniem.", "Zatrzymaj", true],
-  restart: ["Zrestartować serwer?", "Gracze dostaną ostrzeżenie z odliczaniem.", "Restart"],
+  stop: ["Zatrzymać serwer?", "Bez ostrzegania graczy. Świat zostanie zapisany.", "Zatrzymaj", true],
+  restart: ["Zrestartować serwer?", "Bez ostrzegania graczy. Świat zostanie zapisany.", "Restart"],
   "stop-now": ["Zatrzymać serwer natychmiast?", "Bez ostrzegania graczy. Świat zostanie zapisany.", "Zatrzymaj", true],
   "restart-now": ["Zrestartować serwer natychmiast?", "Bez ostrzegania graczy.", "Restart"],
   rebuild: ["Przebudować serwer?", "Złoży serwer od nowa z paczki i Twoich manualnych modów i configów. Działający serwer zostanie zrestartowany.", "Przebuduj"],
@@ -1130,6 +1133,7 @@ const CONFIRM = {
   "self-update": ["Zaktualizować gtnh i panel?", "Panel na chwilę się rozłączy.", "Aktualizuj"],
   cleanup: ["Posprzątać?", "Usunie stare wersje paczek, odłożone kopie serwera i pliki tymczasowe.", "Sprzątaj", true],
 };
+const restartNote = () => T("Bez ostrzegania graczy. Świat zostanie zapisany.");
 async function act(a, arg, skipConfirm) {
   const c = CONFIRM[a];
   if (c && !skipConfirm && !await ask({title: T(c[0]), text: T(c[1]), ok: c[2], danger: c[3]})) return;
@@ -1264,7 +1268,7 @@ document.addEventListener("click", async e => {
   if (e.target.id !== "rconOn") return;
   try {
     await api("/api/rcon/setup", {}); toast(T("RCON włączony. Zrestartuj serwer, żeby zaczął działać."));
-    if (await ask({title: T("Zrestartować teraz?"), text: T("RCON zadziała po restarcie serwera. Gracze dostaną ostrzeżenie."), ok: "Restart"})) act("restart", "", true);
+    if (await ask({title: T("Zrestartować teraz?"), text: T("RCON zadziała po restarcie serwera.") + " " + restartNote(), ok: "Restart"})) act("restart", "", true);
   } catch (err) { fail(err); }
 });
 $("#addrBtn").onclick = () => navigator.clipboard?.writeText(S?.address || "").then(() => toast(T("Skopiowano adres")));
@@ -1753,7 +1757,7 @@ $("#saveDo").onclick = async () => {
       ME = await api("/api/me"); renderProxyBanner(); return loadConfig();
     }
     toast(T("Zapisano. Zmiany zadziałają po restarcie serwera.")); await loadConfig();
-    if (S && S.state === "active" && await ask({title: T("Zrestartować serwer teraz?"), text: T("Gracze dostaną ostrzeżenie z odliczaniem."), ok: "Restart"})) act("restart", "", true);
+    if (S && S.state === "active" && await ask({title: T("Zrestartować serwer teraz?"), text: restartNote(), ok: "Restart"})) act("restart", "", true);
   } catch (e) { fail(e); }
 };
 async function saveCustom(quiet) {
@@ -1942,6 +1946,12 @@ $("#clientBody").addEventListener("click", async e => {
 $("#clientBody").addEventListener("change", e => { if (e.target.id === "pzUp") { prismUpload([...e.target.files]); e.target.value = ""; } });
 $("#p-client").addEventListener("dragover", e => { if (can("admin")) e.preventDefault(); });
 $("#p-client").addEventListener("drop", e => { if (can("admin")) { e.preventDefault(); prismUpload([...e.dataTransfer.files]); } });
+$("#clientDl").addEventListener("click", async e => {
+  if (!e.target.closest("#loginPackCopy")) return;
+  const i = $("#loginPackUrl"); i.select();
+  try { await navigator.clipboard.writeText(i.value); } catch (_) { document.execCommand("copy"); }
+  toast(T("Skopiowano"));
+});
 async function loginClientBox() {
   const box = $("#clientDl");
   try {
@@ -1950,7 +1960,7 @@ async function loginClientBox() {
     const i = await r.json(), url = new URL(i.url, location.href).href;
     box.innerHTML = `<div class="row" style="justify-content:space-between;gap:12px"><div><b>${T("Paczka klienta")}</b><div class="faint" style="font-size:13px">${esc(i.name)}${i.name.includes(i.version) ? "" : ` · GTNH ${esc(i.version)}`}</div></div><a class="btn pri" href="${esc(i.url)}" download>${ico("down")}${T("Pobierz")}</a></div>
       <ol class="dim" style="margin:0;padding-left:18px;font-size:13.5px;display:grid;gap:4px"><li>${T("Zainstaluj Prism Launcher (prismlauncher.org).")}</li><li>${T("Dodaj instancję → Importuj → wklej link albo wskaż pobrany plik.")}</li><li>${T("Uruchom. Mody pobiorą się same i będą aktualizowane przy każdym starcie.")}</li></ol>
-      <div class="row" style="gap:6px"><input readonly value="${esc(url)}" class="mono" style="font-size:12px;flex:1" onclick="this.select()"></div>`;
+      <div class="row" style="gap:6px"><input readonly id="loginPackUrl" value="${esc(url)}" class="mono" style="font-size:12px;flex:1;min-width:0;width:auto" onclick="this.select()"><button type="button" id="loginPackCopy">${ico("copy")}${T("Kopiuj")}</button></div>`;
     box.hidden = false;
   } catch (_) { box.hidden = true; }
 }
@@ -2354,6 +2364,8 @@ function wzBody() {
 
 function wzRender() {
   const s = wzStep(), n = WZ_STEPS.length - 1, last = s === "install";
+  const ae = document.activeElement, keep = ae && ae.id && $("#wizard").contains(ae) ? {id: ae.id, a: ae.selectionStart, b: ae.selectionEnd} : null;
+  const newStep = WZ.shown !== s; WZ.shown = s;
   const back = !(s === "code" || s === "eula" || last || (s === "account" && WZ.claimed));
   const next = {code: "Dalej", account: "Utwórz konto", summary: "Zainstaluj i uruchom"}[s] || "Dalej";
   $("#wizard").innerHTML = `<div class="wz">
@@ -2366,8 +2378,15 @@ function wzRender() {
   translateStatic();
   if (s === "version" && !WZ.vers[WZ.d.beta ? "b" : "s"] && !WZ.verErr) wzVersions();
   if (s === "install") wzPoll();
-  const f = $("#wzForm input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file])");
-  if (f && !matchMedia("(pointer:coarse)").matches) f.focus();
+  const back2 = keep && document.getElementById(keep.id);
+  if (back2 && !newStep) {                                   // to samo pole co przed przerysowaniem, z kursorem w tym samym miejscu
+    back2.focus({preventScroll: true});
+    try { if (keep.a != null) back2.setSelectionRange(keep.a, keep.b); } catch (_) {}
+  } else if (newStep) {
+    const f = $("#wzForm input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file])");
+    const free = !document.activeElement || document.activeElement === document.body;
+    if (f && free && !matchMedia("(pointer:coarse)").matches) f.focus();
+  }
   const lg = $("#wzLog"); if (lg) lg.scrollTop = lg.scrollHeight;
 }
 

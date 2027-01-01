@@ -555,9 +555,9 @@ function updateSteps(target, label) {
 }
 const ACTIONS = {
   start: () => { if (D.server.state === "active") return ["Starting server", [L(300, "Server is already running.")]]; return ["Starting server", startSteps()]; },
-  stop: () => ["Stopping server", D.server.state === "inactive" ? [L(300, "Server is not running.")] : stopSteps(true)],
+  stop: () => ["Stopping server", D.server.state === "inactive" ? [L(300, "Server is not running.")] : stopSteps(false)],
   "stop-now": () => ["Stopping server", D.server.state === "inactive" ? [L(300, "Server is not running.")] : stopSteps(false)],
-  restart: () => ["Restarting server", [...(D.server.state === "inactive" ? [] : stopSteps(true)), ...startSteps()]],
+  restart: () => ["Restarting server", [...(D.server.state === "inactive" ? [] : stopSteps(false)), ...startSteps()]],
   "restart-now": () => ["Restarting server", [...(D.server.state === "inactive" ? [] : stopSteps(false)), ...startSteps()]],
   backup: () => { if (!running()) fail(400, "The server must be running for ServerUtilities to make a backup."); return ["ServerUtilities backup", [L(500, "Sending /backup start to ServerUtilities…"), L(900, "Backup started"), L(1500, () => { addSuBackup(); return "✔ ServerUtilities is packing the world in the background. The new file shows up in the list in a moment."; })]]; },
   "su-restore": a => { if (!D.su.some(b => b.name === a)) fail(400, "no such backup"); const was = D.server.state !== "inactive"; return ["Restoring world", [L(500, `Archive: ${a} (14823 files, world in '/')`), ...(was ? stopSteps(true) : []), L(800, `Current world moved aside to World.pre-restore-${compact(now())}`), L(1400, "Unpacking…"), L(600, "✔ World restored."), ...(was ? startSteps() : [])]]; },

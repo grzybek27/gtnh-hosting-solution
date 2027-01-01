@@ -1921,6 +1921,18 @@ class QaEndToEndTests(unittest.TestCase):
                 os.remove(os.path.join(state, "previous_version"))
         self.assertEqual(self.req("GET", "/api/updates", cookie=self.login("ola"))[0], 403)
 
+    def test_panel_restart_and_stop_are_immediate_for_every_role(self):
+        with mock.patch.object(web.JOB, "start", return_value=True) as js:
+            for who in ("admin", "kuba"):
+                ck = self.login(who)
+                for action, want in (("restart", ("restart-now", ["restart", "--now"])), ("stop", ("stop-now", ["stop", "--now"])),
+                                     ("restart-now", ("restart-now", ["restart", "--now"])), ("stop-now", ("stop-now", ["stop", "--now"]))):
+                    self.assertEqual(self.req("POST", "/api/action", {"action": action}, cookie=ck)[0], 200, (who, action))
+                    self.assertEqual((js.call_args[0][0], js.call_args[0][2]), want, (who, action))
+            self.assertEqual(self.req("POST", "/api/action", {"action": "restart"}, cookie=self.login("ola"))[0], 403)
+        self.assertEqual(web.ACTIONS["restart"][1](""), ["restart"])      # ścieżki z ostrzeżeniem dla graczy: bez zmian
+        self.assertEqual(web.ACTIONS["stop"][1](""), ["stop"])
+
 
 # ------------------------------------------------------- statystyki graczy ---
 def lt(y, mo, d, h, mi, s=0):
